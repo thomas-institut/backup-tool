@@ -1,0 +1,21 @@
+{
+  "name": "thomas-institut/backup-tool",
+  "version": "1.0.0",
+  "description": "A CLI tool for backups",
+  "minimum-stability": "stable",
+  "license": "proprietary",
+  "authors": [
+    {
+      "name": "Rafael Nájera",
+      "email": "rafael.najera@uni-koeln.de"
+    }
+  ],
+  "scripts": {
+    "compile": "src/vendor/bin/box compile"
+  },
+  "require": {
+    "php": "^8.3",
+    "ext-yaml": "*",
+    "ext-posix": "*"
+  }
+}

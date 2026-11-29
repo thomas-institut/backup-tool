@@ -1,0 +1,260 @@
+#!/usr/bin/php -q
+<?php
+/*
+ *  Copyright (C) 2026 Universität zu Köln
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ */
+
+
+const Version = 'BackupTool 1.0.0 (2026 Nov 29)';
+
+error_reporting(E_ALL & ~E_WARNING & ~E_NOTICE);
+$systemCheck = checkSystem();
+if ($systemCheck !== '') {
+    print $systemCheck . "\n";
+    exit(1);
+}
+
+const DefaultMySqlDump = '/usr/bin/mysqldump';
+const DefaultTar = '/usr/bin/tar';
+const DefaultGzip = '/usr/bin/gzip';
+const DefaultFind =  '/usr/bin/find';
+
+$options = [
+    'silent' => ['description' => ': Silent mode (only errors reported)'],
+    'version' => ['description' => ': Print version and exit'],
+    'dry-run' => ['description' => ': Dry run (just print commands that would be run without doing anything)'],
+];
+
+$silent = false;
+$printVersion = false;
+$dryRun = false;
+$configFileName = '';
+
+
+for ($i = 1; $i < $argc; ++$i) {
+    switch (strtolower($argv[$i])) {
+        case '--silent':
+            $silent = true;
+            break;
+
+        case '--version':
+            $printVersion = true;
+            break;
+
+        case '--dry-run':
+        case '--dryrun':
+            $dryRun = true;
+            break;
+
+        default:
+            $configFileName = $argv[$i];
+    }
+}
+
+if ($printVersion) {
+    echo Version . PHP_EOL;
+    exit(1);
+}
+
+if ($configFileName === '') {
+    echo getUsage($argv[0], $options);
+    exit(1);
+}
+
+$verbose = !$silent;
+
+// Let's go!
+
+$configFileContents = file_get_contents($configFileName);
+if ($configFileContents === false) {
+    echo "Could not read  config file: $configFileName\n";
+    exit(1);
+}
+
+$yamlParsingProblems = [];
+set_error_handler(static function (int $severity, string $message) use (&$yamlParsingProblems): bool {
+    if ($severity === E_WARNING) {
+        $yamlParsingProblems[] = $message;
+        return true;
+    }
+    return false;
+});
+try {
+    $userConfig = yaml_parse($configFileContents);
+} finally {
+    restore_error_handler();
+}
+
+if ($yamlParsingProblems !== []) {
+    print "Problems parsing YAML config file '$configFileName':\n";
+    foreach ($yamlParsingProblems as $problem) {
+        print "  $problem\n";
+    }
+    exit(1);
+}
+
+$config['mysql'] = $userConfig['mysql'] ?? [];
+$config['files'] = $userConfig['files'] ?? [];
+$config['mysqlBackupDir'] = $userConfig['mysqlBackupDir'] ?? '';
+$config['filesBackupDir'] = $userConfig['filesBackupDir'] ?? '';
+$config['title'] = $userConfig['title'] ?? 'Backup Tool';
+$config['daysToKeep'] =  $userConfig['daysToKeep'] ?? -1;
+
+$config['mySqlDumpOptions'] = $userConfig['mysqlDumpOptions'] ?? '';
+$configCheck  = checkConfig($config);
+
+if ($configCheck !== '') {
+    print $configCheck . "\n";
+    exit(1);
+}
+
+$config['mysqlBackupDir'] = realpath($config['mysqlBackupDir']);
+$config['filesBackupDir'] = realpath($config['filesBackupDir']);
+
+$mysqldump = $userConfig['mysqldump'] ?? DefaultMySqlDump;
+$tar = $userConfig['tar'] ?? DefaultTar;
+$gzip = $userConfig['gzip'] ?? DefaultGzip;
+$find = $userConfig['find'] ?? DefaultFind;
+
+$start = microtime(true);
+$date = date("Y-m-d-His", intval($start));
+
+$verbose && print("{$config['title']}\n");
+$verbose && print(Version . PHP_EOL);
+$verbose && print("START: " . date("Y-m-d H:i:s") . "\n");
+
+foreach($config['mysql'] as $dbName => $dbConfig) {
+    $container = $dbConfig['container'] ?? '';
+    $localMySqlDumpOptions = $dbConfig['mySqlDumpOptions'] ?? $config['mySqlDumpOptions'];
+    $localMySqlDump = $dbConfig['mysqldump'] ?? $mysqldump;
+
+
+    $backupStart = microtime(true);
+    $verbose && print("  Backing up MySQL database '$dbName'... ");
+    $cmd = "$localMySqlDump $dbName | $gzip -c >{$config['mysqlBackupDir']}/$dbName-$date.sql.gz";
+    if ($container !== '') {
+        $cmd = "docker exec $container $cmd";
+    }
+    runCommand($cmd, $silent, $dryRun);
+    $verbose && printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
+}
+
+foreach($config['files'] as $name => $filePath) {
+    $backupStart = microtime(true);
+    $verbose && print("  Backing up '$name' files... ");
+    $realPath = realpath($filePath);
+    if ($realPath === false) {
+        $verbose && print("path '$filePath' does not exist, skipping\n");
+        continue;
+    }
+    $relativePath = ltrim($filePath, '/');
+    $cmd = "cd / && $tar cfz {$config['filesBackupDir']}/$name-$date.tar.gz $relativePath";
+    runCommand($cmd, $silent, $dryRun);
+    $verbose && printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
+}
+
+if ($config['daysToKeep'] > 0) {
+    $cleaningStart = microtime(true);
+    $verbose && printf("  Cleaning up backup directories, keeping last {$config['daysToKeep']} days...");
+    runCommand("$find {$config['mysqlBackupDir']} -name '*.sql.gz' -mtime +{$config['daysToKeep']} -delete", $silent, $dryRun);
+    runCommand("$find {$config['filesBackupDir']} -name '*.tar.gz' -mtime +{$config['daysToKeep']} -delete", $silent, $dryRun);
+    $verbose && printf("done in %s\n", getNiceDurationString(microtime(true) - $cleaningStart));
+}
+
+$verbose && print("END: " . date("Y-m-d H:i:s") . "\n");
+$verbose && printf("DURATION: %s\n", getNiceDurationString(microtime(true) - $start));
+
+
+function runCommand(string $command, bool $silent, bool $dryRun) : bool {
+    $postFix = $silent ? '2>/dev/null' : '';
+
+    $command = trim("$command $postFix");
+
+    if ($dryRun) {
+        print "[CMD $command]\n";
+        return true;
+    }
+    exec($command, $output, $exitCode);
+    return $exitCode === 0;
+}
+
+function getUsage(string $scriptName, array $options = []): string
+{
+    $usage = "Usage: $scriptName [options] <configFile> \n";
+    foreach ($options as $option => $value) {
+        $usage .= "   --$option {$value['description']}\n";
+    }
+    return $usage;
+}
+
+/**
+ * Checks that the system is correctly configured. Returns an
+ * empty string if that's the case, otherwise returns
+ * a message describing the problem
+ *
+ * @return string
+ */
+function checkSystem(): string
+{
+    $processUser = posix_getpwuid(posix_geteuid());
+
+    if ($processUser['name'] !== 'root') {
+        return 'This script must be run as root';
+    }
+    if (!extension_loaded('yaml')) {
+        return 'Please install PHP\'s YAML extension (apt-get install php-yaml)';
+    }
+    return '';
+}
+
+function checkConfig(array $config) : string {
+
+    if ($config['mysqlBackupDir'] === '') {
+        return "No mysql backup directory provided";
+    }
+
+    if (!file_exists($config['mysqlBackupDir']) || !is_dir($config['mysqlBackupDir'])) {
+        return "Given mysql backup directory '{$config['mysqlBackupDir']}' not found or not a directory";
+    }
+
+    if ($config['filesBackupDir'] === '') {
+        return "No files backup directory provided";
+    }
+
+    if (!file_exists($config['filesBackupDir']) || !is_dir($config['filesBackupDir'])) {
+        return "Given files backup directory '{$config['filesBackupDir']}' not found or not a directory";
+    }
+    return '';
+}
+
+function getNiceDurationString(float $duration) : string {
+    if ($duration < 0.001) {
+        return sprintf("%.0f µs", $duration * 1000000);
+    }
+    if ($duration < 1) {
+        return sprintf("%.0f ms", $duration*1000);
+    }
+    if ($duration < 60) {
+        return sprintf("%.1f seconds", $duration);
+    }
+    $durationInSeconds = intval($duration);
+    $minutes = intval(floor($durationInSeconds / 60));
+    $minutesLabel = ($minutes === 1) ? 'minute' : 'minutes';
+    $seconds = $durationInSeconds % 60;
+    $secondsLabel  = $seconds === 1 ? 'second' : 'seconds';
+    return sprintf("%d $minutesLabel %02d $secondsLabel", $minutes, $seconds);
+}
