@@ -10,9 +10,6 @@
       "email": "rafael.najera@uni-koeln.de"
     }
   ],
-  "scripts": {
-    "compile": "src/vendor/bin/box compile"
-  },
   "require": {
     "php": "^8.3",
     "ext-yaml": "*",
