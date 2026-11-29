@@ -27,10 +27,10 @@ const DefaultGzip = '/usr/bin/gzip';
 const DefaultFind =  '/usr/bin/find';
 
 if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) {
+    error_reporting(E_ALL);
     return;
 }
 
-error_reporting(E_ALL & ~E_WARNING & ~E_NOTICE);
 $systemCheck = checkSystem();
 if ($systemCheck !== '') {
     print $systemCheck . "\n";

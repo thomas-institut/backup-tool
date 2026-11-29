@@ -53,7 +53,7 @@ PHP
         self::assertSame(
             [
                 'output' => '',
-                'errorReporting' => E_USER_WARNING,
+                'errorReporting' => E_ALL,
                 'functionExists' => true,
                 'version' => 'BackupTool 1.0.0 (2026 Nov 29)',
             ],
