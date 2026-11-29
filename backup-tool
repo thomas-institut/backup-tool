@@ -21,17 +21,21 @@
 
 const Version = 'BackupTool 1.0.0 (2026 Nov 29)';
 
+const DefaultMySqlDump = '/usr/bin/mysqldump';
+const DefaultTar = '/usr/bin/tar';
+const DefaultGzip = '/usr/bin/gzip';
+const DefaultFind =  '/usr/bin/find';
+
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) {
+    return;
+}
+
 error_reporting(E_ALL & ~E_WARNING & ~E_NOTICE);
 $systemCheck = checkSystem();
 if ($systemCheck !== '') {
     print $systemCheck . "\n";
     exit(1);
 }
-
-const DefaultMySqlDump = '/usr/bin/mysqldump';
-const DefaultTar = '/usr/bin/tar';
-const DefaultGzip = '/usr/bin/gzip';
-const DefaultFind =  '/usr/bin/find';
 
 $options = [
     'silent' => ['description' => ': Silent mode (only errors reported)'],

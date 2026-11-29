@@ -1,4 +1,7 @@
 # Agent Guidelines
 
-- Add all PHP code to the single PHP file `backup-tool` in the repository root. Do not create additional PHP files or split the implementation into separate files.
+- Keep production PHP implementation in the single `backup-tool` file in the repository root. Tests may use separate PHP files under `test/`.
 - Keep all PHP code compatible with PHP 8.3. Do not use language features or APIs introduced in later PHP versions.
+- PHPUnit 12 is a development dependency. Run `composer install` to install dependencies and `composer test` to run the test suite.
+- Name a test file after the function it tests, using the `.test.php` suffix; for example, use `myFunc.test.php` to test `myFunc`. PHPUnit discovers this suffix through `phpunit.xml`.
+- `phpunit.xml` bootstraps the root `backup-tool`. Its direct-execution guard allows PHPUnit to load the functions without running the CLI backup flow.
