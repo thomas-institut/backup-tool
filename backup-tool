@@ -108,10 +108,11 @@ $find = $userConfig['find'] ?? DefaultFind;
 
 $start = microtime(true);
 $date = date("Y-m-d-His", intval($start));
-
-$verbose && print("{$config['title']}\n");
-$verbose && print(Version . PHP_EOL);
-$verbose && print("START: " . date("Y-m-d H:i:s") . "\n");
+if ($verbose) {
+    print("{$config['title']}\n");
+    print(Version . PHP_EOL);
+    print("START: " . date("Y-m-d H:i:s") . "\n");
+}
 
 foreach ($config['mysql'] as $dbName => $dbConfig) {
     $container = $dbConfig['container'] ?? '';
@@ -120,42 +121,56 @@ foreach ($config['mysql'] as $dbName => $dbConfig) {
 
 
     $backupStart = microtime(true);
-    $verbose && print("  Backing up MySQL database '$dbName'... ");
+    if ($verbose) {
+        print("  Backing up MySQL database '$dbName'... ");
+    }
     $cmd = "$localMySqlDump $dbName | $gzip -c >{$config['mysqlBackupDir']}/$dbName-$date.sql.gz";
     if ($container !== '') {
         $cmd = "docker exec $container $cmd";
     }
     runCommand($cmd, $params->silent, $params->dryRun);
-    $verbose && printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
+    if ($verbose) {
+        printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
+    }
 }
 
 foreach ($config['files'] as $name => $filePath) {
     $backupStart = microtime(true);
-    $verbose && print("  Backing up '$name' files... ");
+    if ($verbose) {
+        print("  Backing up '$name' files... ");
+    }
     $realPath = realpath($filePath);
     if ($realPath === false) {
-        $verbose && print("path '$filePath' does not exist, skipping\n");
+        if ($verbose) {
+            print("path '$filePath' does not exist, skipping\n");
+        }
         continue;
     }
     $relativePath = ltrim($filePath, '/');
     $cmd = "cd / && $tar cfz {$config['filesBackupDir']}/$name-$date.tar.gz $relativePath";
     runCommand($cmd, $params->silent, $params->dryRun);
-    $verbose && printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
+    if ($verbose) {
+        printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
+    }
 }
 
 if ($config['daysToKeep'] > 0) {
     $cleaningStart = microtime(true);
-    $verbose && printf("  Cleaning up backup directories, keeping last {$config['daysToKeep']} days...");
+    if ($verbose) {
+        printf("  Cleaning up backup directories, keeping last {$config['daysToKeep']} days...");
+    }
     runCommand("$find {$config['mysqlBackupDir']} -name '*.sql.gz' -mtime +{$config['daysToKeep']} -delete", $params->silent, $params->dryRun);
     runCommand("$find {$config['filesBackupDir']} -name '*.tar.gz' -mtime +{$config['daysToKeep']} -delete", $params->silent, $params->dryRun);
-    $verbose && printf("done in %s\n", getNiceDurationString(microtime(true) - $cleaningStart));
+    if ($verbose) {
+        printf("done in %s\n", getNiceDurationString(microtime(true) - $cleaningStart));
+    }
+}
+if ($verbose) {
+    print("END: " . date("Y-m-d H:i:s") . "\n");
+    printf("DURATION: %s\n", getNiceDurationString(microtime(true) - $start));
 }
 
-$verbose && print("END: " . date("Y-m-d H:i:s") . "\n");
-$verbose && printf("DURATION: %s\n", getNiceDurationString(microtime(true) - $start));
-
 /**
- * @param string $configFileContents
  * @return array{0: array<string, mixed>, 1: string[]}
  */
 function getUserConfig(string $configFileContents): array
@@ -201,9 +216,7 @@ function runCommand(string $command, bool $silent, bool $dryRun): bool
 }
 
 /**
- * @param string $scriptName
  * @param array<string, mixed> $options
- * @return string
  */
 function getUsage(string $scriptName, array $options = []): string
 {
@@ -218,8 +231,6 @@ function getUsage(string $scriptName, array $options = []): string
  * Checks that the system is correctly configured. Returns an
  * empty string if that's the case, otherwise returns
  * a message describing the problem
- *
- * @return string
  */
 function checkSystem(): string
 {
@@ -239,7 +250,6 @@ function checkSystem(): string
 
 /**
  * @param array<string, mixed> $config
- * @return string
  */
 function checkConfig(array $config): string
 {
@@ -282,9 +292,7 @@ function getNiceDurationString(float $duration): string
 }
 
 /**
- * @param int $argc
  * @param array<string> $argv
- * @return RunParameters
  */
 function getRunParameters(int $argc, array $argv): RunParameters
 {

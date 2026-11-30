@@ -1,22 +1,21 @@
 <?php
 
+declare(strict_types=1);
+
 use PHPUnit\Framework\TestCase;
 
 final class getUsage extends TestCase
 {
     public function testUsageIncludesScriptNameAndOptionDescriptions(): void
     {
-        self::assertSame(
-            "Usage: backup-tool [options] <configFile> \n   --dry-run : Dry run\n",
-            getUsage('backup-tool', ['dry-run' => ['description' => ': Dry run']])
-        );
+        $this->assertSame("Usage: backup-tool [options] <configFile> \n   --dry-run : Dry run\n", getUsage('backup-tool', ['dry-run' => ['description' => ': Dry run']]));
     }
 
     public function testIncludingScriptDoesNotRunCliOrChangeErrorReporting(): void
     {
         $php = str_replace(
             '__BACKUP_TOOL_PATH__',
-            var_export(dirname(__DIR__) . '/backup-tool', true),
+            var_export(__DIR__ . '/../backup-tool', true),
             <<<'PHP'
 error_reporting(E_USER_WARNING);
 ob_start();
@@ -40,7 +39,7 @@ PHP
             ],
             $pipes
         );
-        self::assertIsResource($process);
+        $this->assertIsResource($process);
 
         fclose($pipes[0]);
         $stdout = stream_get_contents($pipes[1]);
@@ -49,15 +48,12 @@ PHP
         fclose($pipes[2]);
         $exitCode = proc_close($process);
 
-        self::assertSame(0, $exitCode, $stderr);
-        self::assertSame(
-            [
-                'output' => '',
-                'errorReporting' => E_ALL,
-                'functionExists' => true,
-                'version' => 'BackupTool 1.0.0 (2026 Nov 29)',
-            ],
-            json_decode($stdout, true, 512, JSON_THROW_ON_ERROR)
-        );
+        $this->assertSame(0, $exitCode, $stderr);
+        $this->assertSame([
+            'output' => '',
+            'errorReporting' => E_ALL,
+            'functionExists' => true,
+            'version' => 'BackupTool 1.0.0 (2026 Nov 29)',
+        ], json_decode($stdout, true, 512, JSON_THROW_ON_ERROR));
     }
 }
