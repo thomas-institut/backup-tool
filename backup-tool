@@ -305,9 +305,8 @@ function getConfig(string $configFileContents): array
                     if (!is_array($mySqlConfig)) {
                         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql item '$name' config should be an array, " . gettype($mySqlConfig) . " given");
                         continue;
-                    } else {
-                        [$mysqlItemConfig, $itemConfigCheckMessages] = getMysqlItemConfigFromArray($mySqlConfig);
                     }
+                    [$mysqlItemConfig, $itemConfigCheckMessages] = getMysqlItemConfigFromArray($mySqlConfig);
                 }
                 $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
                 $mysqlItemConfig->name ??= $name;
@@ -337,9 +336,8 @@ function getConfig(string $configFileContents): array
                     if (!is_array($filesConfig)) {
                         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files item '$name' config should be an array");
                         continue;
-                    } else {
-                        [$filesItemConfig, $itemConfigCheckMessages] = getFilesItemConfigFromArray($filesConfig);
                     }
+                    [$filesItemConfig, $itemConfigCheckMessages] = getFilesItemConfigFromArray($filesConfig);
                 }
                 $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
                 $filesItemConfig->name ??= $name;
