@@ -16,9 +16,12 @@
     "ext-posix": "*"
   },
   "require-dev": {
-    "phpunit/phpunit": "^12"
+    "phpunit/phpunit": "^12",
+    "phpstan/phpstan": "^2.3",
+    "rector/rector": "^2.9"
   },
   "scripts": {
-    "test": "phpunit"
+    "test": "phpunit",
+    "phpstan": "./vendor/bin/phpstan analyse"
   }
 }
