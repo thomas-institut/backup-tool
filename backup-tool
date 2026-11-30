@@ -42,6 +42,58 @@ class RunParameters
     public string $configFile = '';
 }
 
+class BackupItemConfig
+{
+    public ?string $name = null;
+    public ?string $backupsPath = null;
+    public int $daysToKeep = -1;
+    public ?bool $compress = null;
+    public ?string $gzip = null;
+}
+
+class FilesItemConfig extends BackupItemConfig
+{
+    public ?string $tar = null;
+    public ?string $path = null;
+}
+
+class MysqlItemConfig extends BackupItemConfig
+{
+    public ?string $mysqldump = null;
+    public ?string $container = null;
+    public ?string $dbName = null;
+    public ?string $dbUser = null;
+    public ?string $dbPassword = null;
+}
+
+class Config
+{
+    public string $title = 'Backup Tool';
+
+    /**
+     * @var MysqlItemConfig[]
+     */
+    public array $mySqlItems = [];
+    /**
+     * @var FilesItemConfig[]
+     */
+    public array $filesItems = [];
+}
+
+enum ConfigCheckMessageType
+{
+    case Warning;
+    case Error;
+}
+
+class ConfigCheckMessage
+{
+    public function __construct(public ConfigCheckMessageType $type, public string $message)
+    {
+    }
+}
+
+// === MAIN ===
 $systemCheck = checkSystem();
 if ($systemCheck !== '') {
     print $systemCheck . "\n";
@@ -51,12 +103,12 @@ if ($systemCheck !== '') {
 $params = getRunParameters($argc, $argv);
 
 if ($params->printVersion) {
-    echo Version . PHP_EOL;
+    print Version . "\n";
     exit(1);
 }
 
 if ($params->configFile === '') {
-    echo getUsage($argv[0], [
+    print getUsage($argv[0], [
             'silent' => ['description' => ': Silent mode (only errors reported)'],
             'version' => ['description' => ': Print version and exit'],
             'dry-run' => ['description' => ': Dry run (just print commands that would be run without doing anything)'],
@@ -68,106 +120,370 @@ $verbose = !$params->silent;
 
 $configFileContents = file_get_contents($params->configFile);
 if ($configFileContents === false) {
-    echo "Could not read  config file: $params->configFile\n";
+    print "Could not read  config file: $params->configFile\n";
     exit(1);
 }
 
-[$userConfig, $yamlParsingProblems] = getUserConfig($configFileContents);
+[$config, $configCheckMessages] = getConfig($configFileContents);
 
-
-if ($yamlParsingProblems !== []) {
-    print "Problems parsing YAML config file '$params->configFile':\n";
-    foreach ($yamlParsingProblems as $problem) {
-        print "  $problem\n";
+$thereAreErrors = false;
+foreach ($configCheckMessages as $configCheckMessage) {
+    switch ($configCheckMessage->type) {
+        case ConfigCheckMessageType::Warning:
+            print "WARNING: " . $configCheckMessage->message . "\n";
+            break;
+        case ConfigCheckMessageType::Error:
+            $thereAreErrors = true;
+            print "ERROR: " . $configCheckMessage->message . "\n";
     }
-    exit(1);
 }
 
-$config['mysql'] = $userConfig['mysql'] ?? [];
-$config['files'] = $userConfig['files'] ?? [];
-$config['mysqlBackupDir'] = $userConfig['mysqlBackupDir'] ?? '';
-$config['filesBackupDir'] = $userConfig['filesBackupDir'] ?? '';
-$config['title'] = $userConfig['title'] ?? 'Backup Tool';
-$config['daysToKeep'] = $userConfig['daysToKeep'] ?? -1;
-
-$config['mySqlDumpOptions'] = $userConfig['mysqlDumpOptions'] ?? '';
-$configCheck = checkConfig($config);
-
-if ($configCheck !== '') {
-    print $configCheck . "\n";
+if ($thereAreErrors) {
     exit(1);
 }
-
-$config['mysqlBackupDir'] = realpath($config['mysqlBackupDir']);
-$config['filesBackupDir'] = realpath($config['filesBackupDir']);
-
-$mysqldump = $userConfig['mysqldump'] ?? DefaultMySqlDump;
-$tar = $userConfig['tar'] ?? DefaultTar;
-$gzip = $userConfig['gzip'] ?? DefaultGzip;
-$find = $userConfig['find'] ?? DefaultFind;
 
 $start = microtime(true);
 $date = date("Y-m-d-His", intval($start));
-if ($verbose) {
-    print("{$config['title']}\n");
-    print(Version . PHP_EOL);
-    print("START: " . date("Y-m-d H:i:s") . "\n");
+
+foreach ($config->mySqlItems as $mysqlItem) {
+    processMysqlItem($mysqlItem, $date, $params);
 }
 
-foreach ($config['mysql'] as $dbName => $dbConfig) {
-    $container = $dbConfig['container'] ?? '';
-    $localMySqlDumpOptions = $dbConfig['mySqlDumpOptions'] ?? $config['mySqlDumpOptions'];
-    $localMySqlDump = $dbConfig['mysqldump'] ?? $mysqldump;
-
-
-    $backupStart = microtime(true);
-    if ($verbose) {
-        print("  Backing up MySQL database '$dbName'... ");
-    }
-    $cmd = "$localMySqlDump $dbName | $gzip -c >{$config['mysqlBackupDir']}/$dbName-$date.sql.gz";
-    if ($container !== '') {
-        $cmd = "docker exec $container $cmd";
-    }
-    runCommand($cmd, $params->silent, $params->dryRun);
-    if ($verbose) {
-        printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
-    }
+foreach ($config->filesItems as $filesItem) {
+    processFilesItem($filesItem, $date, $params);
 }
 
-foreach ($config['files'] as $name => $filePath) {
-    $backupStart = microtime(true);
-    if ($verbose) {
-        print("  Backing up '$name' files... ");
-    }
-    $realPath = realpath($filePath);
-    if ($realPath === false) {
-        if ($verbose) {
-            print("path '$filePath' does not exist, skipping\n");
-        }
-        continue;
-    }
-    $relativePath = ltrim($filePath, '/');
-    $cmd = "cd / && $tar cfz {$config['filesBackupDir']}/$name-$date.tar.gz $relativePath";
-    runCommand($cmd, $params->silent, $params->dryRun);
-    if ($verbose) {
-        printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
-    }
-}
-
-if ($config['daysToKeep'] > 0) {
-    $cleaningStart = microtime(true);
-    if ($verbose) {
-        printf("  Cleaning up backup directories, keeping last {$config['daysToKeep']} days...");
-    }
-    runCommand("$find {$config['mysqlBackupDir']} -name '*.sql.gz' -mtime +{$config['daysToKeep']} -delete", $params->silent, $params->dryRun);
-    runCommand("$find {$config['filesBackupDir']} -name '*.tar.gz' -mtime +{$config['daysToKeep']} -delete", $params->silent, $params->dryRun);
-    if ($verbose) {
-        printf("done in %s\n", getNiceDurationString(microtime(true) - $cleaningStart));
-    }
-}
 if ($verbose) {
     print("END: " . date("Y-m-d H:i:s") . "\n");
     printf("DURATION: %s\n", getNiceDurationString(microtime(true) - $start));
+}
+
+// === End of MAIN ===
+/**
+ * @return array{0:Config, 1:ConfigCheckMessage[]}
+ */
+function getConfig(string $configFileContents): array
+{
+    $config = new Config();
+    /** @var ConfigCheckMessage[] $configCheckMessages */
+    $configCheckMessages = [];
+
+    [$userConfig, $yamlParsingProblems] = getUserConfig($configFileContents);
+    if ($yamlParsingProblems !== []) {
+        $config->title = 'Bad Config';
+        return [$config, $configCheckMessages];
+    }
+
+    // build config from user config
+    if (isset($userConfig['title']) && is_string($userConfig['title'])) {
+        $config->title = $userConfig['title'];
+    } else {
+        $config->title = 'Backup Tool';
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, 'No title given, using default');
+    }
+    // 1. get defaults
+    if (isset($userConfig['defaults']) && is_array($userConfig['defaults'])) {
+        $defaults = getBackupItemConfigFromArray($userConfig['defaults']);
+        if (isset($userConfig['defaults']['mysql']) && is_array($userConfig['defaults']['mysql'])) {
+            $mySqlDefaults = getMysqlItemConfigFromArray($userConfig['defaults']['mysql']);
+        } else {
+            $mySqlDefaults = new MysqlItemConfig();
+        }
+        if (isset($userConfig['defaults']['files']) && is_array($userConfig['defaults']['files'])) {
+            $filesDefaults = getFilesItemConfigFromArray($userConfig['defaults']['files']);
+        } else {
+            $filesDefaults = new FilesItemConfig();
+        }
+    } else {
+        $defaults = new BackupItemConfig();
+        $mySqlDefaults = new MysqlItemConfig();
+        $filesDefaults = new FilesItemConfig();
+    }
+
+    // 2. check defaults and generate clean defaults for mysql and files
+    $defaults->compress ??= true;
+    $defaults->gzip ??= DefaultGzip;
+
+    if ($defaults->name !== null) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default name, name should be given for each specific backup item");
+        $defaults->name = '';
+    }
+    if ($filesDefaults->name !== null) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default name for files, name should be given for each specific backup item");
+        $filesDefaults->name = '';
+    }
+    if ($mySqlDefaults->name !== null) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default name for mysql, name should be given for each specific backup item");
+        $mySqlDefaults->name = '';
+    }
+
+    $filesDefaults->daysToKeep = $filesDefaults->daysToKeep !== -1 ? $filesDefaults->daysToKeep : $defaults->daysToKeep;
+    $filesDefaults->backupsPath ??= $defaults->backupsPath;
+    $filesDefaults->tar ??= DefaultTar;
+    $filesDefaults->gzip ??= $defaults->gzip;
+    $filesDefaults->compress ??= $defaults->compress;
+    if ($filesDefaults->path !== null) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default path for files, path should be given for each specific backup item");
+    }
+
+    $mySqlDefaults->daysToKeep = $mySqlDefaults->daysToKeep !== -1 ? $mySqlDefaults->daysToKeep : $defaults->daysToKeep;
+    $mySqlDefaults->backupsPath = $mySqlDefaults->backupsPath !== '' ? $mySqlDefaults->backupsPath : $defaults->backupsPath;
+    $mySqlDefaults->mysqldump = $mySqlDefaults->mysqldump !== '' ? $mySqlDefaults->mysqldump : DefaultMySqlDump;
+    $mySqlDefaults->gzip = $mySqlDefaults->gzip !== '' ? $mySqlDefaults->gzip : DefaultGzip;
+    $mySqlDefaults->compress ??= $defaults->compress;
+    if ($mySqlDefaults->dbName !== null) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default dbName for mysql, dbName should be given for each specific backup item");
+    }
+
+    // 2. build individual items config
+    if (isset($userConfig['mysql'])) {
+        if (!is_array($userConfig['mysql'])) {
+            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql config section should be an array");
+        } else {
+            foreach ($userConfig['mysql'] as $name => $mySqlConfig) {
+                $mysqlItemConfig = getMysqlItemConfigFromArray($mySqlConfig);
+                $mysqlItemConfig->name ??= $name;
+                $mysqlItemConfig->backupsPath ??= $mySqlDefaults->backupsPath;
+                $mysqlItemConfig->daysToKeep = $mysqlItemConfig->daysToKeep !== -1 ? $mysqlItemConfig->daysToKeep : $mySqlDefaults->daysToKeep;
+                $mysqlItemConfig->mysqldump ??= $mySqlDefaults->mysqldump;
+                $mysqlItemConfig->gzip ??= $mySqlDefaults->gzip;
+                $mysqlItemConfig->compress ??= $mySqlDefaults->compress;
+                $mysqlItemConfig->dbName ??= $mysqlItemConfig->name;
+                $mysqlItemConfig->dbUser ??= $mySqlDefaults->dbUser;
+                $mysqlItemConfig->dbPassword ??= $mySqlDefaults->dbPassword;
+                $config->mySqlItems[] = $mysqlItemConfig;
+            }
+        }
+    }
+
+    if (isset($userConfig['files'])) {
+        if (!is_array($userConfig['files'])) {
+            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files config section should be an array");
+        } else {
+            foreach ($userConfig['files'] as $name => $filesConfig) {
+                $filesItemConfig = getFilesItemConfigFromArray($filesConfig);
+                $filesItemConfig->name ??= $name;
+                $filesItemConfig->backupsPath ??= $filesDefaults->backupsPath;
+                $filesItemConfig->daysToKeep = $filesItemConfig->daysToKeep !== -1 ? $filesItemConfig->daysToKeep : $filesDefaults->daysToKeep;
+                $filesItemConfig->tar ??= $filesDefaults->tar;
+                $filesItemConfig->gzip ??= $filesDefaults->gzip;
+                $filesItemConfig->compress ??= $filesDefaults->compress;
+
+                $config->filesItems[] = $filesItemConfig;
+            }
+        }
+    }
+
+    return [$config, $configCheckMessages];
+}
+
+/**
+ * @param array<string, mixed> $itemConfig
+ */
+function getBackupItemConfigFromArray(array $itemConfig): BackupItemConfig
+{
+    $backupItemConfig = new BackupItemConfig();
+    $backupItemConfig->name = $itemConfig['name'] ?? null;
+    if ($backupItemConfig->name === '') {
+        $backupItemConfig->name = null;
+    }
+    $backupItemConfig->backupsPath = $itemConfig['backupsPath'] ?? null;
+    if ($backupItemConfig->backupsPath === '') {
+        $backupItemConfig->backupsPath = null;
+    }
+    $backupItemConfig->daysToKeep = $itemConfig['daysToKeep'] ?? -1;
+    $backupItemConfig->compress = $itemConfig['compress'] ?? null;
+    $backupItemConfig->gzip = $itemConfig['gzip'] ?? null;
+    if ($backupItemConfig->gzip === '') {
+        $backupItemConfig->gzip = null;
+    }
+    return $backupItemConfig;
+}
+
+/**
+ * @param array<string, mixed> $itemConfig
+ */
+function getMysqlItemConfigFromArray(array $itemConfig): MysqlItemConfig
+{
+    $mysqlItemConfig = new MysqlItemConfig();
+
+    // get backup item config from array
+    $backupItemConfig = getBackupItemConfigFromArray($itemConfig);
+    $mysqlItemConfig->name = $backupItemConfig->name;
+    $mysqlItemConfig->backupsPath = $backupItemConfig->backupsPath;
+    $mysqlItemConfig->daysToKeep = $backupItemConfig->daysToKeep;
+    $mysqlItemConfig->compress = $backupItemConfig->compress;
+    $mysqlItemConfig->gzip = $backupItemConfig->gzip;
+
+    // now for the specific mysql config
+    $mysqlItemConfig->mysqldump = $itemConfig['mysqldump'] ?? null;
+    if ($mysqlItemConfig->mysqldump === '') {
+        $mysqlItemConfig->mysqldump = null;
+    }
+
+    $mysqlItemConfig->container = $itemConfig['container'] ?? null;
+    if ($mysqlItemConfig->container === '') {
+        $mysqlItemConfig->container = null;
+    }
+    $mysqlItemConfig->dbName = $itemConfig['dbName'] ?? null;
+    if ($mysqlItemConfig->dbName === '') {
+        $mysqlItemConfig->dbName = null;
+    }
+    $mysqlItemConfig->dbUser = $itemConfig['dbUser'] ?? null;
+    if ($mysqlItemConfig->dbUser === '') {
+        $mysqlItemConfig->dbUser = null;
+    }
+    $mysqlItemConfig->dbPassword = $itemConfig['dbPassword'] ?? null;
+    if ($mysqlItemConfig->dbPassword === '') {
+        $mysqlItemConfig->dbPassword = null;
+    }
+    return $mysqlItemConfig;
+}
+
+/**
+ * @param array<string, mixed> $itemConfig
+ */
+function getFilesItemConfigFromArray(array $itemConfig): FilesItemConfig
+{
+    $filesItemConfig = new FilesItemConfig();
+
+    // get backup item config from array
+    $backupItemConfig = getBackupItemConfigFromArray($itemConfig);
+    $filesItemConfig->name = $backupItemConfig->name;
+    $filesItemConfig->backupsPath = $backupItemConfig->backupsPath;
+    $filesItemConfig->daysToKeep = $backupItemConfig->daysToKeep;
+    $filesItemConfig->compress = $backupItemConfig->compress;
+    $filesItemConfig->gzip = $backupItemConfig->gzip;
+
+    // now for the specific files config
+    $filesItemConfig->tar = $itemConfig['tar'] ?? null;
+    if ($filesItemConfig->tar === '') {
+        $filesItemConfig->tar = null;
+    }
+    $filesItemConfig->path = $itemConfig['path'] ?? null;
+    if ($filesItemConfig->path === '') {
+        $filesItemConfig->path = null;
+    }
+    return $filesItemConfig;
+}
+
+
+function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParameters $params): void
+{
+    $backupStart = microtime(true);
+    if (!$params->silent) {
+        print("  Backing up MySQL database '$itemConfig->name'... ");
+    }
+    if ($itemConfig->dbName === null) {
+        if (!$params->silent) {
+            print("no dbName given, skipping\n");
+        }
+        return;
+    }
+    if ($itemConfig->dbUser === null) {
+        if (!$params->silent) {
+            print("no dbUser given, skipping\n");
+        }
+        return;
+    }
+    if ($itemConfig->dbPassword === null) {
+        if (!$params->silent) {
+            print("no dbPassword given, skipping\n");
+        }
+    }
+    if ($itemConfig->backupsPath === null) {
+        if (!$params->silent) {
+            print("no backupsPath given, skipping\n");
+        }
+        return;
+    }
+    if ($itemConfig->mysqldump === null) {
+        if (!$params->silent) {
+            print("no mysqldump given, skipping\n");
+        }
+        return;
+    }
+    if ($itemConfig->name === null) {
+        if (!$params->silent) {
+            print("no name given, skipping\n");
+        }
+        return;
+    }
+    $cmd = sprintf("%s -u %s %s", $itemConfig->mysqldump, $itemConfig->dbUser, $itemConfig->dbName);
+    if ($itemConfig->compress) {
+        $cmd .= " | $itemConfig->gzip -c >$itemConfig->backupsPath/$itemConfig->dbName-$date.sql.gz";
+    } else {
+        $cmd .= " >$itemConfig->backupsPath/$itemConfig->dbName-$date.sql";
+    }
+    if ($itemConfig->container !== '') {
+        $cmd = sprintf("MYSQL_PWD='%s' docker exec -e MYSQL_PWD %s %s", $itemConfig->dbPassword, $itemConfig->container, $cmd);
+    } else {
+        $cmd = sprintf("MYSQL_PWD='%s' %s", $itemConfig->dbPassword, $cmd);
+    }
+    runCommand($cmd, $params->silent, $params->dryRun);
+    if (!$params->silent) {
+        printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
+    }
+    cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params);
+}
+
+function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParameters $params): void
+{
+    $backupStart = microtime(true);
+    if (!$params->silent) {
+        print("  Backing up '$itemConfig->name' files... ");
+    }
+    if ($itemConfig->path === null) {
+        if (!$params->silent) {
+            print("no path given, skipping\n");
+        }
+        return;
+    }
+    if ($itemConfig->backupsPath === null) {
+        if (!$params->silent) {
+            print("no backupsPath given, skipping\n");
+        }
+        return;
+    }
+    if ($itemConfig->tar === null) {
+        if (!$params->silent) {
+            print("no tar given, skipping\n");
+        }
+        return;
+    }
+    if ($itemConfig->name === null) {
+        if (!$params->silent) {
+            print("no name given, skipping\n");
+        }
+        return;
+    }
+    $realPath = realpath($itemConfig->path);
+    if ($realPath === false) {
+        if (!$params->silent) {
+            print("path '$itemConfig->path' does not exist, skipping\n");
+        }
+        return;
+    }
+    $relativePath = ltrim($itemConfig->path, '/');
+    $cmd = "cd / && $itemConfig->tar cfz $itemConfig->backupsPath/$itemConfig->name-$date.tar.gz $relativePath";
+    runCommand($cmd, $params->silent, $params->dryRun);
+    if (!$params->silent) {
+        printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
+    }
+    cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params);
+}
+
+function cleanUpBackups(string $backupDirectory, string $filePrefix, int $daysToKeep, RunParameters $params): void
+{
+    $find = DefaultFind;
+    $cleaningStart = microtime(true);
+    if (!$params->silent) {
+        printf("  Cleaning up backup directories, keeping last %d days...", $daysToKeep);
+    }
+    runCommand("$find $backupDirectory -name '$filePrefix*' -mtime +$daysToKeep -delete", $params->silent, $params->dryRun);
+    if (!$params->silent) {
+        printf("done in %s\n", getNiceDurationString(microtime(true) - $cleaningStart));
+    }
 }
 
 /**
@@ -244,30 +560,6 @@ function checkSystem(): string
     }
     if (!extension_loaded('yaml')) {
         return 'Please install PHP\'s YAML extension (apt-get install php-yaml)';
-    }
-    return '';
-}
-
-/**
- * @param array<string, mixed> $config
- */
-function checkConfig(array $config): string
-{
-
-    if ($config['mysqlBackupDir'] === '') {
-        return "No mysql backup directory provided";
-    }
-
-    if (!file_exists($config['mysqlBackupDir']) || !is_dir($config['mysqlBackupDir'])) {
-        return "Given mysql backup directory '{$config['mysqlBackupDir']}' not found or not a directory";
-    }
-
-    if ($config['filesBackupDir'] === '') {
-        return "No files backup directory provided";
-    }
-
-    if (!file_exists($config['filesBackupDir']) || !is_dir($config['filesBackupDir'])) {
-        return "Given files backup directory '{$config['filesBackupDir']}' not found or not a directory";
     }
     return '';
 }
