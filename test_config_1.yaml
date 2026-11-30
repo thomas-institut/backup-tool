@@ -19,3 +19,4 @@ files:
   testFile1:
     name: MyFiles
     path: /home
+  testFile2: /home/fake/2

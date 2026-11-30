@@ -329,11 +329,18 @@ function getConfig(string $configFileContents): array
             $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files config section should be an array");
         } else {
             foreach ($userConfig['files'] as $name => $filesConfig) {
-                if (!is_array($filesConfig)) {
-                    $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files item '$name' config should be an array");
-                    continue;
+                if (is_string($filesConfig)) {
+                    $filesItemConfig = new FilesItemConfig();
+                    $filesItemConfig->path = $filesConfig;
+                    $itemConfigCheckMessages = [];
+                } else {
+                    if (!is_array($filesConfig)) {
+                        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files item '$name' config should be an array");
+                        continue;
+                    } else {
+                        [$filesItemConfig, $itemConfigCheckMessages] = getFilesItemConfigFromArray($filesConfig);
+                    }
                 }
-                [$filesItemConfig, $itemConfigCheckMessages] = getFilesItemConfigFromArray($filesConfig);
                 $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
                 $filesItemConfig->name ??= $name;
                 $filesItemConfig->backupsPath ??= $filesDefaults->backupsPath;
@@ -341,7 +348,6 @@ function getConfig(string $configFileContents): array
                 $filesItemConfig->tar ??= $filesDefaults->tar;
                 $filesItemConfig->gzip ??= $filesDefaults->gzip;
                 $filesItemConfig->compress ??= $filesDefaults->compress;
-
                 $config->filesItems[] = $filesItemConfig;
             }
         }
