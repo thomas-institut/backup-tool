@@ -716,14 +716,6 @@ function getUsage(string $scriptName, array $options = []): string
  */
 function checkSystem(): string
 {
-    $processUser = posix_getpwuid(posix_geteuid());
-    if ($processUser === false) {
-        return 'Could not determine current user';
-    }
-
-//    if ($processUser['name'] !== 'root') {
-//        return 'This script must be run as root';
-//    }
     if (!extension_loaded('yaml')) {
         return 'Please install PHP\'s YAML extension (apt-get install php-yaml)';
     }
