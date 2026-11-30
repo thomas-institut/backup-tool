@@ -191,10 +191,10 @@ $start = microtime(true);
 $date = date("Y-m-d-His", intval($start));
 
 if ($verbose) {
-    print( Version . "\n");
+    print(Version . "\n");
     $dottedLine = str_repeat("-", strlen($config->title) + 4);
     print($dottedLine . "\n");
-    print(" " . $config->title. "\n");
+    print(" " . $config->title . "\n");
     print($dottedLine . "\n");
     print("START: " . date("Y-m-d H:i:s") . "\n");
 }

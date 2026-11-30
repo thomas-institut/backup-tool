@@ -43,4 +43,89 @@ YAML);
             ))
         ));
     }
+
+    public function testDefaultsAreInheritedAndOverriddenByCategoryAndItemConfig(): void
+    {
+        [$config, $messages] = getConfig(<<<'YAML'
+title: Backups
+defaults:
+  backupsPath: /common-backups
+  daysToKeep: 10
+  compress: true
+  gzip: /common-gzip
+  mysql:
+    backupsPath: /mysql-backups
+    daysToKeep: 20
+    gzip: /mysql-gzip
+    mysqldump: /mysql-dump
+    dbUser: mysql-user
+    dbPassword: mysql-password
+  files:
+    daysToKeep: 30
+    compress: false
+    tar: /files-tar
+mysql:
+  inherited: {}
+  overridden:
+    backupsPath: /item-backups
+    daysToKeep: 7
+    compress: false
+    gzip: /item-gzip
+    mysqldump: /item-dump
+    dbName: item-database
+    dbUser: item-user
+    dbPassword: item-password
+files:
+  inherited: /etc
+  overridden:
+    path: /srv/application
+    backupsPath: /item-files-backups
+    daysToKeep: 5
+    compress: true
+    gzip: /item-files-gzip
+    tar: /item-tar
+YAML);
+
+        $this->assertSame([], $messages);
+        $this->assertCount(2, $config->mySqlItems);
+        $this->assertCount(2, $config->filesItems);
+
+        [$inheritedMysql, $overriddenMysql] = $config->mySqlItems;
+        $this->assertSame('inherited', $inheritedMysql->name);
+        $this->assertSame('inherited', $inheritedMysql->dbName);
+        $this->assertSame('/mysql-backups', $inheritedMysql->backupsPath);
+        $this->assertSame(20, $inheritedMysql->daysToKeep);
+        $this->assertTrue($inheritedMysql->compress);
+        $this->assertSame('/mysql-gzip', $inheritedMysql->gzip);
+        $this->assertSame('/mysql-dump', $inheritedMysql->mysqldump);
+        $this->assertSame('mysql-user', $inheritedMysql->dbUser);
+        $this->assertSame('mysql-password', $inheritedMysql->dbPassword);
+
+        $this->assertSame('overridden', $overriddenMysql->name);
+        $this->assertSame('item-database', $overriddenMysql->dbName);
+        $this->assertSame('/item-backups', $overriddenMysql->backupsPath);
+        $this->assertSame(7, $overriddenMysql->daysToKeep);
+        $this->assertFalse($overriddenMysql->compress);
+        $this->assertSame('/item-gzip', $overriddenMysql->gzip);
+        $this->assertSame('/item-dump', $overriddenMysql->mysqldump);
+        $this->assertSame('item-user', $overriddenMysql->dbUser);
+        $this->assertSame('item-password', $overriddenMysql->dbPassword);
+
+        [$inheritedFiles, $overriddenFiles] = $config->filesItems;
+        $this->assertSame('inherited', $inheritedFiles->name);
+        $this->assertSame('/common-backups', $inheritedFiles->backupsPath);
+        $this->assertSame(30, $inheritedFiles->daysToKeep);
+        $this->assertFalse($inheritedFiles->compress);
+        $this->assertSame('/common-gzip', $inheritedFiles->gzip);
+        $this->assertSame('/files-tar', $inheritedFiles->tar);
+        $this->assertSame('/etc', $inheritedFiles->path);
+
+        $this->assertSame('overridden', $overriddenFiles->name);
+        $this->assertSame('/item-files-backups', $overriddenFiles->backupsPath);
+        $this->assertSame(5, $overriddenFiles->daysToKeep);
+        $this->assertTrue($overriddenFiles->compress);
+        $this->assertSame('/item-files-gzip', $overriddenFiles->gzip);
+        $this->assertSame('/item-tar', $overriddenFiles->tar);
+        $this->assertSame('/srv/application', $overriddenFiles->path);
+    }
 }
