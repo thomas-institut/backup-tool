@@ -26,11 +26,6 @@ const DefaultTar = '/usr/bin/tar';
 const DefaultGzip = '/usr/bin/gzip';
 const DefaultFind = '/usr/bin/find';
 
-if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) {
-    error_reporting(E_ALL);
-    return;
-}
-
 global $argv;
 global $argc;
 
@@ -44,25 +39,70 @@ class RunParameters
 
 class BackupItemConfig
 {
+    /**
+     * Backup item name, which will be used to generate the backup filename.
+     */
     public ?string $name = null;
+
+    /**
+     * Path were generated backups will be stored.
+     */
     public ?string $backupsPath = null;
+
+    /**
+     * Days to keep old backups. If set to -1, backups will never be deleted.
+     */
     public int $daysToKeep = -1;
+
+    /**
+     * If true, backups will be compressed with gzip.
+     */
     public ?bool $compress = null;
+
+    /**
+     * Gzip command to use to compress backups.
+     */
     public ?string $gzip = null;
 }
 
 class FilesItemConfig extends BackupItemConfig
 {
+    /**
+     * Tar command to use to generate the backup.
+     */
     public ?string $tar = null;
+
+    /**
+     * Path of the directory to back up.
+     */
     public ?string $path = null;
 }
 
 class MysqlItemConfig extends BackupItemConfig
 {
+    /**
+     * Mysqldump command to use to generate the backup
+     */
     public ?string $mysqldump = null;
+
+    /**
+     * If set, the mysqldump command will be executed inside the given docker container.
+     */
     public ?string $container = null;
+
+    /**
+     * Name of the database to back up.
+     */
     public ?string $dbName = null;
+
+    /**
+     * Database user to use to connect to the database.
+     */
     public ?string $dbUser = null;
+
+    /**
+     * Database password to use to connect to the database.
+     */
     public ?string $dbPassword = null;
 }
 
@@ -91,6 +131,11 @@ class ConfigCheckMessage
     public function __construct(public ConfigCheckMessageType $type, public string $message)
     {
     }
+}
+
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) {
+    error_reporting(E_ALL);
+    return;
 }
 
 // === MAIN ===
@@ -183,14 +228,17 @@ function getConfig(string $configFileContents): array
     }
     // 1. get defaults
     if (isset($userConfig['defaults']) && is_array($userConfig['defaults'])) {
-        $defaults = getBackupItemConfigFromArray($userConfig['defaults']);
+        [$defaults, $itemConfigCheckMessages] = getBackupItemConfigFromArray($userConfig['defaults']);
+        $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
         if (isset($userConfig['defaults']['mysql']) && is_array($userConfig['defaults']['mysql'])) {
-            $mySqlDefaults = getMysqlItemConfigFromArray($userConfig['defaults']['mysql']);
+            [$mySqlDefaults, $itemConfigCheckMessages] = getMysqlItemConfigFromArray($userConfig['defaults']['mysql']);
+            $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
         } else {
             $mySqlDefaults = new MysqlItemConfig();
         }
         if (isset($userConfig['defaults']['files']) && is_array($userConfig['defaults']['files'])) {
-            $filesDefaults = getFilesItemConfigFromArray($userConfig['defaults']['files']);
+            [$filesDefaults, $itemConfigCheckMessages] = getFilesItemConfigFromArray($userConfig['defaults']['files']);
+            $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
         } else {
             $filesDefaults = new FilesItemConfig();
         }
@@ -241,7 +289,12 @@ function getConfig(string $configFileContents): array
             $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql config section should be an array");
         } else {
             foreach ($userConfig['mysql'] as $name => $mySqlConfig) {
-                $mysqlItemConfig = getMysqlItemConfigFromArray($mySqlConfig);
+                if (!is_array($mySqlConfig)) {
+                    $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql item '$name' config should be an array");
+                    continue;
+                }
+                [$mysqlItemConfig, $itemConfigCheckMessages] = getMysqlItemConfigFromArray($mySqlConfig);
+                $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
                 $mysqlItemConfig->name ??= $name;
                 $mysqlItemConfig->backupsPath ??= $mySqlDefaults->backupsPath;
                 $mysqlItemConfig->daysToKeep = $mysqlItemConfig->daysToKeep !== -1 ? $mysqlItemConfig->daysToKeep : $mySqlDefaults->daysToKeep;
@@ -261,7 +314,12 @@ function getConfig(string $configFileContents): array
             $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files config section should be an array");
         } else {
             foreach ($userConfig['files'] as $name => $filesConfig) {
-                $filesItemConfig = getFilesItemConfigFromArray($filesConfig);
+                if (!is_array($filesConfig)) {
+                    $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files item '$name' config should be an array");
+                    continue;
+                }
+                [$filesItemConfig, $itemConfigCheckMessages] = getFilesItemConfigFromArray($filesConfig);
+                $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
                 $filesItemConfig->name ??= $name;
                 $filesItemConfig->backupsPath ??= $filesDefaults->backupsPath;
                 $filesItemConfig->daysToKeep = $filesItemConfig->daysToKeep !== -1 ? $filesItemConfig->daysToKeep : $filesDefaults->daysToKeep;
@@ -279,36 +337,70 @@ function getConfig(string $configFileContents): array
 
 /**
  * @param array<string, mixed> $itemConfig
+ * @return array{0:BackupItemConfig, 1:ConfigCheckMessage[]}
  */
-function getBackupItemConfigFromArray(array $itemConfig): BackupItemConfig
+function getBackupItemConfigFromArray(array $itemConfig): array
 {
     $backupItemConfig = new BackupItemConfig();
-    $backupItemConfig->name = $itemConfig['name'] ?? null;
+    /** @var ConfigCheckMessage[] $configCheckMessages */
+    $configCheckMessages = [];
+
+    $name = $itemConfig['name'] ?? null;
+    if ($name !== null && !is_string($name)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'name' should be a string");
+    } else {
+        $backupItemConfig->name = $name;
+    }
     if ($backupItemConfig->name === '') {
         $backupItemConfig->name = null;
     }
-    $backupItemConfig->backupsPath = $itemConfig['backupsPath'] ?? null;
+
+    $backupsPath = $itemConfig['backupsPath'] ?? null;
+    if ($backupsPath !== null && !is_string($backupsPath)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'backupsPath' should be a string");
+    } else {
+        $backupItemConfig->backupsPath = $backupsPath;
+    }
     if ($backupItemConfig->backupsPath === '') {
         $backupItemConfig->backupsPath = null;
     }
-    $backupItemConfig->daysToKeep = $itemConfig['daysToKeep'] ?? -1;
-    $backupItemConfig->compress = $itemConfig['compress'] ?? null;
-    $backupItemConfig->gzip = $itemConfig['gzip'] ?? null;
+
+    $daysToKeep = $itemConfig['daysToKeep'] ?? -1;
+    if (!is_int($daysToKeep)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'daysToKeep' should be an integer");
+    } else {
+        $backupItemConfig->daysToKeep = $daysToKeep;
+    }
+
+    $compress = $itemConfig['compress'] ?? null;
+    if ($compress !== null && !is_bool($compress)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'compress' should be a boolean");
+    } else {
+        $backupItemConfig->compress = $compress;
+    }
+
+    $gzip = $itemConfig['gzip'] ?? null;
+    if ($gzip !== null && !is_string($gzip)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'gzip' should be a string");
+    } else {
+        $backupItemConfig->gzip = $gzip;
+    }
     if ($backupItemConfig->gzip === '') {
         $backupItemConfig->gzip = null;
     }
-    return $backupItemConfig;
+    return [$backupItemConfig, $configCheckMessages];
 }
 
 /**
  * @param array<string, mixed> $itemConfig
+ * @return array{0:MysqlItemConfig, 1:ConfigCheckMessage[]}
  */
-function getMysqlItemConfigFromArray(array $itemConfig): MysqlItemConfig
+function getMysqlItemConfigFromArray(array $itemConfig): array
 {
     $mysqlItemConfig = new MysqlItemConfig();
 
     // get backup item config from array
-    $backupItemConfig = getBackupItemConfigFromArray($itemConfig);
+    [$backupItemConfig, $configCheckMessages] = getBackupItemConfigFromArray($itemConfig);
     $mysqlItemConfig->name = $backupItemConfig->name;
     $mysqlItemConfig->backupsPath = $backupItemConfig->backupsPath;
     $mysqlItemConfig->daysToKeep = $backupItemConfig->daysToKeep;
@@ -316,39 +408,68 @@ function getMysqlItemConfigFromArray(array $itemConfig): MysqlItemConfig
     $mysqlItemConfig->gzip = $backupItemConfig->gzip;
 
     // now for the specific mysql config
-    $mysqlItemConfig->mysqldump = $itemConfig['mysqldump'] ?? null;
+    $mysqldump = $itemConfig['mysqldump'] ?? null;
+    if ($mysqldump !== null && !is_string($mysqldump)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'mysqldump' should be a string");
+    } else {
+        $mysqlItemConfig->mysqldump = $mysqldump;
+    }
     if ($mysqlItemConfig->mysqldump === '') {
         $mysqlItemConfig->mysqldump = null;
     }
 
-    $mysqlItemConfig->container = $itemConfig['container'] ?? null;
+    $container = $itemConfig['container'] ?? null;
+    if ($container !== null && !is_string($container)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'container' should be a string");
+    } else {
+        $mysqlItemConfig->container = $container;
+    }
     if ($mysqlItemConfig->container === '') {
         $mysqlItemConfig->container = null;
     }
-    $mysqlItemConfig->dbName = $itemConfig['dbName'] ?? null;
+
+    $dbName = $itemConfig['dbName'] ?? null;
+    if ($dbName !== null && !is_string($dbName)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'dbName' should be a string");
+    } else {
+        $mysqlItemConfig->dbName = $dbName;
+    }
     if ($mysqlItemConfig->dbName === '') {
         $mysqlItemConfig->dbName = null;
     }
-    $mysqlItemConfig->dbUser = $itemConfig['dbUser'] ?? null;
+
+    $dbUser = $itemConfig['dbUser'] ?? null;
+    if ($dbUser !== null && !is_string($dbUser)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'dbUser' should be a string");
+    } else {
+        $mysqlItemConfig->dbUser = $dbUser;
+    }
     if ($mysqlItemConfig->dbUser === '') {
         $mysqlItemConfig->dbUser = null;
     }
-    $mysqlItemConfig->dbPassword = $itemConfig['dbPassword'] ?? null;
+
+    $dbPassword = $itemConfig['dbPassword'] ?? null;
+    if ($dbPassword !== null && !is_string($dbPassword)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'dbPassword' should be a string");
+    } else {
+        $mysqlItemConfig->dbPassword = $dbPassword;
+    }
     if ($mysqlItemConfig->dbPassword === '') {
         $mysqlItemConfig->dbPassword = null;
     }
-    return $mysqlItemConfig;
+    return [$mysqlItemConfig, $configCheckMessages];
 }
 
 /**
  * @param array<string, mixed> $itemConfig
+ * @return array{0:FilesItemConfig, 1:ConfigCheckMessage[]}
  */
-function getFilesItemConfigFromArray(array $itemConfig): FilesItemConfig
+function getFilesItemConfigFromArray(array $itemConfig): array
 {
     $filesItemConfig = new FilesItemConfig();
 
     // get backup item config from array
-    $backupItemConfig = getBackupItemConfigFromArray($itemConfig);
+    [$backupItemConfig, $configCheckMessages] = getBackupItemConfigFromArray($itemConfig);
     $filesItemConfig->name = $backupItemConfig->name;
     $filesItemConfig->backupsPath = $backupItemConfig->backupsPath;
     $filesItemConfig->daysToKeep = $backupItemConfig->daysToKeep;
@@ -356,15 +477,26 @@ function getFilesItemConfigFromArray(array $itemConfig): FilesItemConfig
     $filesItemConfig->gzip = $backupItemConfig->gzip;
 
     // now for the specific files config
-    $filesItemConfig->tar = $itemConfig['tar'] ?? null;
+    $tar = $itemConfig['tar'] ?? null;
+    if ($tar !== null && !is_string($tar)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'tar' should be a string");
+    } else {
+        $filesItemConfig->tar = $tar;
+    }
     if ($filesItemConfig->tar === '') {
         $filesItemConfig->tar = null;
     }
-    $filesItemConfig->path = $itemConfig['path'] ?? null;
+
+    $path = $itemConfig['path'] ?? null;
+    if ($path !== null && !is_string($path)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'path' should be a string");
+    } else {
+        $filesItemConfig->path = $path;
+    }
     if ($filesItemConfig->path === '') {
         $filesItemConfig->path = null;
     }
-    return $filesItemConfig;
+    return [$filesItemConfig, $configCheckMessages];
 }
 
 
@@ -409,6 +541,13 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
         }
         return;
     }
+
+    if ($itemConfig->compress === true && $itemConfig->gzip === null) {
+        if (!$params->silent) {
+            print("no gzip given, skipping\n");
+        }
+        return;
+    }
     $cmd = sprintf("%s -u %s %s", $itemConfig->mysqldump, $itemConfig->dbUser, $itemConfig->dbName);
     if ($itemConfig->compress) {
         $cmd .= " | $itemConfig->gzip -c >$itemConfig->backupsPath/$itemConfig->dbName-$date.sql.gz";
@@ -424,7 +563,9 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
     if (!$params->silent) {
         printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
-    cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params);
+    if ($itemConfig->daysToKeep !== -1) {
+        cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params);
+    }
 }
 
 function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParameters $params): void
@@ -465,12 +606,16 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
         return;
     }
     $relativePath = ltrim($itemConfig->path, '/');
-    $cmd = "cd / && $itemConfig->tar cfz $itemConfig->backupsPath/$itemConfig->name-$date.tar.gz $relativePath";
+    $flags = $itemConfig->compress ? 'zcf' : 'cf';
+    $cmd = "cd / && $itemConfig->tar $flags $itemConfig->backupsPath/$itemConfig->name-$date.tar.gz $relativePath";
     runCommand($cmd, $params->silent, $params->dryRun);
     if (!$params->silent) {
         printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
-    cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params);
+    if ($itemConfig->daysToKeep !== -1) {
+        cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params);
+    }
+
 }
 
 function cleanUpBackups(string $backupDirectory, string $filePrefix, int $daysToKeep, RunParameters $params): void
