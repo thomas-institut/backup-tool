@@ -190,6 +190,15 @@ if ($thereAreErrors) {
 $start = microtime(true);
 $date = date("Y-m-d-His", intval($start));
 
+if ($verbose) {
+    print( Version . "\n");
+    $dottedLine = str_repeat("-", strlen($config->title) + 4);
+    print($dottedLine . "\n");
+    print(" " . $config->title. "\n");
+    print($dottedLine . "\n");
+    print("START: " . date("Y-m-d H:i:s") . "\n");
+}
+
 foreach ($config->mySqlItems as $mysqlItem) {
     processMysqlItem($mysqlItem, $date, $params);
 }
@@ -275,9 +284,9 @@ function getConfig(string $configFileContents): array
     }
 
     $mySqlDefaults->daysToKeep = $mySqlDefaults->daysToKeep !== -1 ? $mySqlDefaults->daysToKeep : $defaults->daysToKeep;
-    $mySqlDefaults->backupsPath = $mySqlDefaults->backupsPath !== '' ? $mySqlDefaults->backupsPath : $defaults->backupsPath;
-    $mySqlDefaults->mysqldump = $mySqlDefaults->mysqldump !== '' ? $mySqlDefaults->mysqldump : DefaultMySqlDump;
-    $mySqlDefaults->gzip = $mySqlDefaults->gzip !== '' ? $mySqlDefaults->gzip : DefaultGzip;
+    $mySqlDefaults->backupsPath ??= $defaults->backupsPath;
+    $mySqlDefaults->mysqldump ??= DefaultMySqlDump;
+    $mySqlDefaults->gzip ??= DefaultGzip;
     $mySqlDefaults->compress ??= $defaults->compress;
     if ($mySqlDefaults->dbName !== null) {
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default dbName for mysql, dbName should be given for each specific backup item");
@@ -286,14 +295,20 @@ function getConfig(string $configFileContents): array
     // 2. build individual items config
     if (isset($userConfig['mysql'])) {
         if (!is_array($userConfig['mysql'])) {
-            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql config section should be an array");
+            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql config section should be an array, " . gettype($userConfig['mysql']) . " given");
         } else {
             foreach ($userConfig['mysql'] as $name => $mySqlConfig) {
-                if (!is_array($mySqlConfig)) {
-                    $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql item '$name' config should be an array");
-                    continue;
+                if ($mySqlConfig === null) {
+                    $mysqlItemConfig = new MysqlItemConfig();
+                    $itemConfigCheckMessages = [];
+                } else {
+                    if (!is_array($mySqlConfig)) {
+                        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql item '$name' config should be an array, " . gettype($mySqlConfig) . " given");
+                        continue;
+                    } else {
+                        [$mysqlItemConfig, $itemConfigCheckMessages] = getMysqlItemConfigFromArray($mySqlConfig);
+                    }
                 }
-                [$mysqlItemConfig, $itemConfigCheckMessages] = getMysqlItemConfigFromArray($mySqlConfig);
                 $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
                 $mysqlItemConfig->name ??= $name;
                 $mysqlItemConfig->backupsPath ??= $mySqlDefaults->backupsPath;
@@ -504,7 +519,7 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
 {
     $backupStart = microtime(true);
     if (!$params->silent) {
-        print("  Backing up MySQL database '$itemConfig->name'... ");
+        print("  Backing up MySQL database '$itemConfig->name'...");
     }
     if ($itemConfig->dbName === null) {
         if (!$params->silent) {
@@ -550,18 +565,18 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
     }
     $cmd = sprintf("%s -u %s %s", $itemConfig->mysqldump, $itemConfig->dbUser, $itemConfig->dbName);
     if ($itemConfig->compress) {
-        $cmd .= " | $itemConfig->gzip -c >$itemConfig->backupsPath/$itemConfig->dbName-$date.sql.gz";
+        $cmd .= " | $itemConfig->gzip -c >$itemConfig->backupsPath/$itemConfig->name-$date.sql.gz";
     } else {
-        $cmd .= " >$itemConfig->backupsPath/$itemConfig->dbName-$date.sql";
+        $cmd .= " >$itemConfig->backupsPath/$itemConfig->name-$date.sql";
     }
-    if ($itemConfig->container !== '') {
+    if ($itemConfig->container !== null) {
         $cmd = sprintf("MYSQL_PWD='%s' docker exec -e MYSQL_PWD %s %s", $itemConfig->dbPassword, $itemConfig->container, $cmd);
     } else {
         $cmd = sprintf("MYSQL_PWD='%s' %s", $itemConfig->dbPassword, $cmd);
     }
     runCommand($cmd, $params->silent, $params->dryRun);
     if (!$params->silent) {
-        printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
+        printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
     if ($itemConfig->daysToKeep !== -1) {
         cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params);
@@ -572,7 +587,7 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
 {
     $backupStart = microtime(true);
     if (!$params->silent) {
-        print("  Backing up '$itemConfig->name' files... ");
+        print("  Backing up '$itemConfig->name' files...");
     }
     if ($itemConfig->path === null) {
         if (!$params->silent) {
@@ -610,7 +625,7 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
     $cmd = "cd / && $itemConfig->tar $flags $itemConfig->backupsPath/$itemConfig->name-$date.tar.gz $relativePath";
     runCommand($cmd, $params->silent, $params->dryRun);
     if (!$params->silent) {
-        printf("done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
+        printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
     if ($itemConfig->daysToKeep !== -1) {
         cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params);
@@ -669,7 +684,7 @@ function runCommand(string $command, bool $silent, bool $dryRun): bool
     $command = trim("$command $postFix");
 
     if ($dryRun) {
-        print "[CMD $command]\n";
+        print "[$command]";
         return true;
     }
     exec($command, $output, $exitCode);
@@ -700,9 +715,9 @@ function checkSystem(): string
         return 'Could not determine current user';
     }
 
-    if ($processUser['name'] !== 'root') {
-        return 'This script must be run as root';
-    }
+//    if ($processUser['name'] !== 'root') {
+//        return 'This script must be run as root';
+//    }
     if (!extension_loaded('yaml')) {
         return 'Please install PHP\'s YAML extension (apt-get install php-yaml)';
     }
