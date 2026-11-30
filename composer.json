@@ -22,6 +22,7 @@
   },
   "scripts": {
     "test": "phpunit",
-    "phpstan": "./vendor/bin/phpstan analyse"
+    "phpstan": "./vendor/bin/phpstan analyse",
+    "rector": "./vendor/bin/rector --dry-run"
   }
 }
