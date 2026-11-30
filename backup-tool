@@ -154,9 +154,9 @@ if ($params->printVersion) {
 
 if ($params->configFile === '') {
     print getUsage($argv[0], [
-            'silent' => ['description' => ': Silent mode (only errors reported)'],
-            'version' => ['description' => ': Print version and exit'],
-            'dry-run' => ['description' => ': Dry run (just print commands that would be run without doing anything)'],
+            'silent' => 'Silent mode (only errors reported)',
+            'version' => 'Print version and exit',
+            'dry-run' => 'Dry run (just print commands that would be run without doing anything)',
     ]);
     exit(1);
 }
@@ -677,13 +677,13 @@ function runCommand(string $command, bool $silent, bool $dryRun): bool
 }
 
 /**
- * @param array<string, mixed> $options
+ * @param array<string, string> $options
  */
 function getUsage(string $scriptName, array $options = []): string
 {
     $usage = "Usage: $scriptName [options] <configFile> \n";
     foreach ($options as $option => $value) {
-        $usage .= "   --$option {$value['description']}\n";
+        $usage .= "   --$option : $value\n";
     }
     return $usage;
 }

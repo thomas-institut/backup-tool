@@ -8,7 +8,7 @@ final class getUsage extends TestCase
 {
     public function testUsageIncludesScriptNameAndOptionDescriptions(): void
     {
-        $this->assertSame("Usage: backup-tool [options] <configFile> \n   --dry-run : Dry run\n", getUsage('backup-tool', ['dry-run' => ['description' => ': Dry run']]));
+        $this->assertSame("Usage: backup-tool [options] <configFile> \n   --dry-run : Dry run\n", getUsage('backup-tool', ['dry-run' => 'Dry run']));
     }
 
     public function testIncludingScriptDoesNotRunCliOrChangeErrorReporting(): void
