@@ -128,4 +128,39 @@ YAML);
         $this->assertSame('/item-tar', $overriddenFiles->tar);
         $this->assertSame('/srv/application', $overriddenFiles->path);
     }
+
+    public function testInvalidInferredNamesAreReported(): void
+    {
+        [, $messages] = getConfig(<<<'YAML'
+mysql:
+  'database backup': {}
+files:
+  'system/config': /etc
+YAML);
+
+        $errors = array_values(array_filter(
+            $messages,
+            static fn (ConfigCheckMessage $message): bool => $message->type === ConfigCheckMessageType::Error
+        ));
+        $this->assertSame([
+            "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
+            "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
+        ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $errors));
+    }
+
+    public function testNulInShorthandFilePathIsReported(): void
+    {
+        $configFileContents = yaml_emit(['files' => ['unsafe-path' => "/tmp\0source"]]);
+
+        [, $messages] = getConfig($configFileContents);
+        $errors = array_values(array_filter(
+            $messages,
+            static fn (ConfigCheckMessage $message): bool => $message->type === ConfigCheckMessageType::Error
+        ));
+
+        $this->assertSame(["'path' must not contain NUL"], array_map(
+            static fn (ConfigCheckMessage $message): string => $message->message,
+            $errors
+        ));
+    }
 }

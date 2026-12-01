@@ -47,4 +47,21 @@ final class getBackupItemConfigFromArray extends TestCase
             [ConfigCheckMessageType::Error, "'gzip' should be a string"],
         ], array_map(static fn (ConfigCheckMessage $message): array => [$message->type, $message->message], $messages));
     }
+
+    public function testUnsafeNameNulValuesAndNegativeRetentionProduceErrors(): void
+    {
+        [, $messages] = getBackupItemConfigFromArray([
+            'name' => 'backup name',
+            'backupsPath' => "/backups\0/path",
+            'daysToKeep' => -2,
+            'gzip' => "/usr/bin/gzip\0--help",
+        ]);
+
+        $this->assertSame([
+            "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
+            "'backupsPath' must not contain NUL",
+            "'gzip' must not contain NUL",
+            "'daysToKeep' must be -1 or a non-negative integer",
+        ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $messages));
+    }
 }

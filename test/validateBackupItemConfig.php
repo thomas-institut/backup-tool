@@ -1,0 +1,51 @@
+<?php
+
+declare(strict_types=1);
+
+use PHPUnit\Framework\TestCase;
+
+final class validateBackupItemConfig extends TestCase
+{
+    public function testValidUnixFilenameCharactersAndShellSpecialPathsAreAllowed(): void
+    {
+        $config = new BackupItemConfig();
+        $config->name = 'backup[1]*_v2';
+        $config->backupsPath = '/backups with spaces/' . "'quoted'/" . '$HOME';
+        $config->gzip = '/usr/bin/gzip';
+        $config->daysToKeep = 14;
+
+        $this->assertSame([], validateBackupItemConfig($config));
+    }
+
+    public function testInvalidNamesPathsAndRetentionProduceErrors(): void
+    {
+        $config = new BackupItemConfig();
+        $config->name = 'backup name';
+        $config->backupsPath = "/backups\0/path";
+        $config->gzip = "/usr/bin/gzip\0--help";
+        $config->daysToKeep = -2;
+
+        $messages = validateBackupItemConfig($config);
+
+        $this->assertSame([
+            "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
+            "'backupsPath' must not contain NUL",
+            "'gzip' must not contain NUL",
+            "'daysToKeep' must be -1 or a non-negative integer",
+        ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $messages));
+    }
+
+    public function testNameOnlyValidationSupportsNamesInferredByGetConfig(): void
+    {
+        $config = new BackupItemConfig();
+        $config->name = '../invalid';
+        $config->daysToKeep = -10;
+
+        $messages = validateBackupItemConfig($config, true);
+
+        $this->assertSame(["'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'"], array_map(
+            static fn (ConfigCheckMessage $message): string => $message->message,
+            $messages
+        ));
+    }
+}

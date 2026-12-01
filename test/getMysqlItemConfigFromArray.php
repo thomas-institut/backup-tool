@@ -59,4 +59,23 @@ final class getMysqlItemConfigFromArray extends TestCase
             [ConfigCheckMessageType::Error, "'dbPassword' should be a string"],
         ], array_map(static fn (ConfigCheckMessage $message): array => [$message->type, $message->message], $messages));
     }
+
+    public function testInvalidContainerAndNulArgumentsProduceErrors(): void
+    {
+        [, $messages] = getMysqlItemConfigFromArray([
+            'container' => 'invalid container',
+            'mysqldump' => "/usr/bin/mysqldump\0--help",
+            'dbName' => "database\0--help",
+            'dbUser' => "user\0--help",
+            'dbPassword' => "password\0--help",
+        ]);
+
+        $this->assertSame([
+            "'mysqldump' must not contain NUL",
+            "'dbName' must not contain NUL",
+            "'dbUser' must not contain NUL",
+            "'dbPassword' must not contain NUL",
+            "'container' must be a valid Docker container identifier",
+        ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $messages));
+    }
 }

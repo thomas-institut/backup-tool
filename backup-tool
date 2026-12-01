@@ -309,7 +309,14 @@ function getConfig(string $configFileContents): array
                     [$mysqlItemConfig, $itemConfigCheckMessages] = getMysqlItemConfigFromArray($mySqlConfig);
                 }
                 $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
-                $mysqlItemConfig->name ??= $name;
+                if ($mysqlItemConfig->name === null) {
+                    if (!is_string($name)) {
+                        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'name' should be a string");
+                    } else {
+                        $mysqlItemConfig->name = $name;
+                        $configCheckMessages = array_merge($configCheckMessages, validateBackupItemConfig($mysqlItemConfig, true));
+                    }
+                }
                 $mysqlItemConfig->backupsPath ??= $mySqlDefaults->backupsPath;
                 $mysqlItemConfig->daysToKeep = $mysqlItemConfig->daysToKeep !== -1 ? $mysqlItemConfig->daysToKeep : $mySqlDefaults->daysToKeep;
                 $mysqlItemConfig->mysqldump ??= $mySqlDefaults->mysqldump;
@@ -332,6 +339,9 @@ function getConfig(string $configFileContents): array
                     $filesItemConfig = new FilesItemConfig();
                     $filesItemConfig->path = $filesConfig;
                     $itemConfigCheckMessages = [];
+                    if (str_contains($filesConfig, "\0")) {
+                        $itemConfigCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'path' must not contain NUL");
+                    }
                 } else {
                     if (!is_array($filesConfig)) {
                         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files item '$name' config should be an array");
@@ -340,7 +350,14 @@ function getConfig(string $configFileContents): array
                     [$filesItemConfig, $itemConfigCheckMessages] = getFilesItemConfigFromArray($filesConfig);
                 }
                 $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
-                $filesItemConfig->name ??= $name;
+                if ($filesItemConfig->name === null) {
+                    if (!is_string($name)) {
+                        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'name' should be a string");
+                    } else {
+                        $filesItemConfig->name = $name;
+                        $configCheckMessages = array_merge($configCheckMessages, validateBackupItemConfig($filesItemConfig, true));
+                    }
+                }
                 $filesItemConfig->backupsPath ??= $filesDefaults->backupsPath;
                 $filesItemConfig->daysToKeep = $filesItemConfig->daysToKeep !== -1 ? $filesItemConfig->daysToKeep : $filesDefaults->daysToKeep;
                 $filesItemConfig->tar ??= $filesDefaults->tar;
@@ -407,7 +424,46 @@ function getBackupItemConfigFromArray(array $itemConfig): array
     if ($backupItemConfig->gzip === '') {
         $backupItemConfig->gzip = null;
     }
+    $configCheckMessages = array_merge($configCheckMessages, validateBackupItemConfig($backupItemConfig));
     return [$backupItemConfig, $configCheckMessages];
+}
+
+/**
+ * @return ConfigCheckMessage[]
+ */
+function validateBackupItemConfig(BackupItemConfig $itemConfig, bool $nameOnly = false): array
+{
+    $configCheckMessages = [];
+
+    if ($itemConfig->name !== null && (
+        in_array($itemConfig->name, ['', '.', '..'], true)
+        || preg_match('/[\s\x00-\x1F\x7F\/]/', $itemConfig->name) === 1
+        || preg_match('/[\p{Z}\p{Cc}]/u', $itemConfig->name) === 1
+    )) {
+        $configCheckMessages[] = new ConfigCheckMessage(
+            ConfigCheckMessageType::Error,
+            "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'"
+        );
+    }
+
+    if ($nameOnly) {
+        return $configCheckMessages;
+    }
+
+    if ($itemConfig->backupsPath !== null && str_contains($itemConfig->backupsPath, "\0")) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'backupsPath' must not contain NUL");
+    }
+    if ($itemConfig->gzip !== null && str_contains($itemConfig->gzip, "\0")) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'gzip' must not contain NUL");
+    }
+    if ($itemConfig->daysToKeep < -1) {
+        $configCheckMessages[] = new ConfigCheckMessage(
+            ConfigCheckMessageType::Error,
+            "'daysToKeep' must be -1 or a non-negative integer"
+        );
+    }
+
+    return $configCheckMessages;
 }
 
 /**
@@ -476,6 +532,22 @@ function getMysqlItemConfigFromArray(array $itemConfig): array
     if ($mysqlItemConfig->dbPassword === '') {
         $mysqlItemConfig->dbPassword = null;
     }
+    foreach ([
+        'mysqldump' => $mysqlItemConfig->mysqldump,
+        'dbName' => $mysqlItemConfig->dbName,
+        'dbUser' => $mysqlItemConfig->dbUser,
+        'dbPassword' => $mysqlItemConfig->dbPassword,
+    ] as $setting => $value) {
+        if ($value !== null && str_contains($value, "\0")) {
+            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'$setting' must not contain NUL");
+        }
+    }
+    if ($mysqlItemConfig->container !== null && preg_match('/\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/', $mysqlItemConfig->container) !== 1) {
+        $configCheckMessages[] = new ConfigCheckMessage(
+            ConfigCheckMessageType::Error,
+            "'container' must be a valid Docker container identifier"
+        );
+    }
     return [$mysqlItemConfig, $configCheckMessages];
 }
 
@@ -514,6 +586,11 @@ function getFilesItemConfigFromArray(array $itemConfig): array
     }
     if ($filesItemConfig->path === '') {
         $filesItemConfig->path = null;
+    }
+    foreach (['tar' => $filesItemConfig->tar, 'path' => $filesItemConfig->path] as $setting => $value) {
+        if ($value !== null && str_contains($value, "\0")) {
+            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'$setting' must not contain NUL");
+        }
     }
     return [$filesItemConfig, $configCheckMessages];
 }
@@ -567,16 +644,31 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
         }
         return;
     }
-    $cmd = sprintf("%s -u %s %s", $itemConfig->mysqldump, $itemConfig->dbUser, $itemConfig->dbName);
+    $cmd = sprintf(
+        '%s -u %s -- %s',
+        escapeshellarg($itemConfig->mysqldump),
+        escapeshellarg($itemConfig->dbUser),
+        escapeshellarg($itemConfig->dbName)
+    );
+    $outputPath = $itemConfig->backupsPath . '/' . $itemConfig->name . '-' . $date;
     if ($itemConfig->compress) {
-        $cmd .= " | $itemConfig->gzip -c >$itemConfig->backupsPath/$itemConfig->name-$date.sql.gz";
+        $cmd .= sprintf(
+            ' | %s -c >%s',
+            escapeshellarg($itemConfig->gzip),
+            escapeshellarg($outputPath . '.sql.gz')
+        );
     } else {
-        $cmd .= " >$itemConfig->backupsPath/$itemConfig->name-$date.sql";
+        $cmd .= ' >' . escapeshellarg($outputPath . '.sql');
     }
     if ($itemConfig->container !== null) {
-        $cmd = sprintf("MYSQL_PWD='%s' docker exec -e MYSQL_PWD %s %s", $itemConfig->dbPassword, $itemConfig->container, $cmd);
+        $cmd = sprintf(
+            'MYSQL_PWD=%s docker exec -e MYSQL_PWD %s %s',
+            escapeshellarg($itemConfig->dbPassword ?? ''),
+            escapeshellarg($itemConfig->container),
+            $cmd
+        );
     } else {
-        $cmd = sprintf("MYSQL_PWD='%s' %s", $itemConfig->dbPassword, $cmd);
+        $cmd = sprintf('MYSQL_PWD=%s %s', escapeshellarg($itemConfig->dbPassword ?? ''), $cmd);
     }
     runCommand($cmd, $params->silent, $params->dryRun);
     if (!$params->silent) {
@@ -624,9 +716,22 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
         }
         return;
     }
-    $relativePath = ltrim($itemConfig->path, '/');
-    $flags = $itemConfig->compress ? 'zcf' : 'cf';
-    $cmd = "cd / && $itemConfig->tar $flags $itemConfig->backupsPath/$itemConfig->name-$date.tar.gz $relativePath";
+    $backupPath = realpath($itemConfig->backupsPath);
+    if ($backupPath === false || !is_dir($backupPath)) {
+        if (!$params->silent) {
+            print("backup path '$itemConfig->backupsPath' does not exist, skipping\n");
+        }
+        return;
+    }
+    $flags = $itemConfig->compress ? '-zcf' : '-cf';
+    $archivePath = $backupPath . '/' . $itemConfig->name . '-' . $date . '.tar.gz';
+    $cmd = sprintf(
+        'cd / && %s %s %s -- %s',
+        escapeshellarg($itemConfig->tar),
+        $flags,
+        escapeshellarg($archivePath),
+        escapeshellarg($realPath)
+    );
     runCommand($cmd, $params->silent, $params->dryRun);
     if (!$params->silent) {
         printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
@@ -644,7 +749,17 @@ function cleanUpBackups(string $backupDirectory, string $filePrefix, int $daysTo
     if (!$params->silent) {
         printf("  Cleaning up backup directories, keeping last %d days...", $daysToKeep);
     }
-    runCommand("$find $backupDirectory -name '$filePrefix*' -mtime +$daysToKeep -delete", $params->silent, $params->dryRun);
+    $findPath = str_starts_with($backupDirectory, '/') ? $backupDirectory : './' . $backupDirectory;
+    $escapedPrefix = strtr($filePrefix, ['\\' => '\\\\', '*' => '\\*', '?' => '\\?', '[' => '\\[']);
+    $pattern = $escapedPrefix . '*';
+    $command = sprintf(
+        '%s %s -name %s -mtime +%d -delete',
+        escapeshellarg($find),
+        escapeshellarg($findPath),
+        escapeshellarg($pattern),
+        $daysToKeep
+    );
+    runCommand($command, $params->silent, $params->dryRun);
     if (!$params->silent) {
         printf("done in %s\n", getNiceDurationString(microtime(true) - $cleaningStart));
     }

@@ -44,4 +44,17 @@ final class getFilesItemConfigFromArray extends TestCase
             [ConfigCheckMessageType::Error, "'path' should be a string"],
         ], array_map(static fn (ConfigCheckMessage $message): array => [$message->type, $message->message], $messages));
     }
+
+    public function testNulInFileCommandAndSourcePathProducesErrors(): void
+    {
+        [, $messages] = getFilesItemConfigFromArray([
+            'tar' => "/usr/bin/tar\0--help",
+            'path' => "/source\0--help",
+        ]);
+
+        $this->assertSame([
+            "'tar' must not contain NUL",
+            "'path' must not contain NUL",
+        ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $messages));
+    }
 }
