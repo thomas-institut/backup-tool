@@ -73,7 +73,7 @@ final class cleanUpBackups extends TestCase
             $output = ob_get_clean();
 
             $this->assertTrue($result);
-            $this->assertSame('[' . $path . ']', $output);
+            $this->assertSame('[' . $path . '] file count exceeded the limit of 1', $output);
             $this->assertFileExists($path);
             $this->assertFileExists($newerPath);
         } finally {
@@ -158,6 +158,119 @@ final class cleanUpBackups extends TestCase
             $this->assertFileExists($path);
         } finally {
             unlink($path);
+            rmdir($backupDirectory);
+        }
+    }
+
+    public function testChangeOnlyCleanupRemovesNewerDuplicateAndItsHashCache(): void
+    {
+        $backupDirectory = sys_get_temp_dir() . '/backup-tool-change-cleanup-' . bin2hex(random_bytes(5));
+        mkdir($backupDirectory);
+        $olderPath = $backupDirectory . '/backup-older.sql';
+        $newerPath = $backupDirectory . '/backup-newer.sql';
+        $hashCachePath = $backupDirectory . '/hashes';
+        file_put_contents($olderPath, 'identical backup');
+        file_put_contents($newerPath, 'identical backup');
+        touch($olderPath, 1_700_000_100);
+        touch($newerPath, 1_700_000_200);
+        $files = getBackupFiles($backupDirectory, 'backup');
+        $fileInfoByPath = [];
+        foreach ($files as $file) {
+            $fileInfoByPath[$file->path] = $file;
+        }
+        $olderCacheFile = getBackupHashCacheFile($fileInfoByPath[$olderPath], $hashCachePath);
+        $newerCacheFile = getBackupHashCacheFile($fileInfoByPath[$newerPath], $hashCachePath);
+        $params = new RunParameters();
+
+        try {
+            ob_start();
+            $result = cleanUpBackups($backupDirectory, 'backup', -1, $params, -1, true, $hashCachePath);
+            $output = ob_get_clean();
+
+            $this->assertTrue($result);
+            $this->assertFileExists($olderPath);
+            $this->assertFileDoesNotExist($newerPath);
+            $this->assertFileExists($olderCacheFile);
+            $this->assertFileDoesNotExist($newerCacheFile);
+            $this->assertIsString($output);
+            $this->assertStringContainsString("Deleted '$newerPath': no changes since the next older backup", $output);
+        } finally {
+            foreach ([$olderPath, $newerPath] as $path) {
+                if (file_exists($path)) {
+                    unlink($path);
+                }
+            }
+            foreach (glob($hashCachePath . '/.backup-tool.hash.*') ?: [] as $cacheFile) {
+                unlink($cacheFile);
+            }
+            if (is_dir($hashCachePath)) {
+                rmdir($hashCachePath);
+            }
+            rmdir($backupDirectory);
+        }
+    }
+
+    public function testChangeOnlyDryRunReportsReasonWithoutWritingHashCache(): void
+    {
+        $backupDirectory = sys_get_temp_dir() . '/backup-tool-change-dry-run-' . bin2hex(random_bytes(5));
+        mkdir($backupDirectory);
+        $olderPath = $backupDirectory . '/backup-older.sql';
+        $newerPath = $backupDirectory . '/backup-newer.sql';
+        $hashCachePath = $backupDirectory . '/hashes';
+        file_put_contents($olderPath, 'identical backup');
+        file_put_contents($newerPath, 'identical backup');
+        touch($olderPath, 1_700_000_100);
+        touch($newerPath, 1_700_000_200);
+        $params = new RunParameters();
+        $params->silent = true;
+        $params->dryRun = true;
+
+        try {
+            ob_start();
+            $result = cleanUpBackups($backupDirectory, 'backup', -1, $params, -1, true, $hashCachePath);
+            $output = ob_get_clean();
+
+            $this->assertTrue($result);
+            $this->assertSame('[' . $newerPath . '] no changes since the next older backup', $output);
+            $this->assertFileExists($olderPath);
+            $this->assertFileExists($newerPath);
+            $this->assertDirectoryDoesNotExist($hashCachePath);
+        } finally {
+            unlink($olderPath);
+            unlink($newerPath);
+            rmdir($backupDirectory);
+        }
+    }
+
+    public function testHashFailureDoesNotDeleteAgeExpiredBackups(): void
+    {
+        $backupDirectory = sys_get_temp_dir() . '/backup-tool-hash-error-' . bin2hex(random_bytes(5));
+        mkdir($backupDirectory);
+        $ageExpiredPath = $backupDirectory . '/backup-expired.sql';
+        $newerPath = $backupDirectory . '/backup-newer.sql';
+        $olderPath = $backupDirectory . '/backup-older.sql';
+        $hashCachePath = $backupDirectory . '/not-a-directory';
+        file_put_contents($ageExpiredPath, 'expired');
+        file_put_contents($newerPath, 'same');
+        file_put_contents($olderPath, 'same');
+        touch($ageExpiredPath, time() - 3 * 86400);
+        touch($olderPath, time() - 100);
+        touch($newerPath, time() - 50);
+        file_put_contents($hashCachePath, 'not a directory');
+        $params = new RunParameters();
+        $params->silent = true;
+
+        try {
+            $this->assertFalse(cleanUpBackups($backupDirectory, 'backup', 1, $params, -1, true, $hashCachePath));
+            $this->assertFileExists($ageExpiredPath);
+            $this->assertFileExists($newerPath);
+            $this->assertFileExists($olderPath);
+        } finally {
+            foreach ([$ageExpiredPath, $newerPath, $olderPath, $hashCachePath] as $path) {
+                if (file_exists($path)) {
+                    unlink($path);
+                }
+            }
             rmdir($backupDirectory);
         }
     }

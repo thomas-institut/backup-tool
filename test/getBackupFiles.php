@@ -71,6 +71,27 @@ final class getBackupFiles extends TestCase
         getBackupFiles($backupDirectory . '/missing', 'backup');
     }
 
+    public function testSkipsGeneratedHashCacheFilesButKeepsOtherMatchingNames(): void
+    {
+        $backupDirectory = sys_get_temp_dir() . '/backup-tool-cache-discovery-' . bin2hex(random_bytes(5));
+        mkdir($backupDirectory);
+        $cacheName = '.backup-tool.hash.' . str_repeat('a', 64);
+        $cachePath = $backupDirectory . '/' . $cacheName;
+        $otherPath = $backupDirectory . '/.backup-tool.hash.notes';
+        file_put_contents($cachePath, hash('sha256', 'cache'));
+        file_put_contents($otherPath, 'backup');
+
+        try {
+            $files = getBackupFiles($backupDirectory, '.backup-tool.hash.');
+
+            $this->assertSame([$otherPath], array_map(static fn (BackupFileInfo $file): string => $file->path, $files));
+        } finally {
+            unlink($cachePath);
+            unlink($otherPath);
+            rmdir($backupDirectory);
+        }
+    }
+
     public function testRejectsASymbolicLinkAsTheTraversalRoot(): void
     {
         $targetDirectory = sys_get_temp_dir() . '/backup-tool-link-target-' . bin2hex(random_bytes(5));

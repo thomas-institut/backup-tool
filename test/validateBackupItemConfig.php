@@ -14,6 +14,8 @@ final class validateBackupItemConfig extends TestCase
         $config->gzip = '/usr/bin/gzip';
         $config->daysToKeep = 14;
         $config->numberOfFilesToKeep = 5;
+        $config->keepChangedFilesOnly = true;
+        $config->hashCachePath = '/cache/backup-tool';
 
         $this->assertSame([], validateBackupItemConfig($config));
     }
@@ -24,6 +26,7 @@ final class validateBackupItemConfig extends TestCase
         $config->name = 'backup name';
         $config->backupsPath = "/backups\0/path";
         $config->gzip = "/usr/bin/gzip\0--help";
+        $config->hashCachePath = "/cache\0/backup-tool";
         $config->daysToKeep = -2;
         $config->numberOfFilesToKeep = -2;
 
@@ -33,6 +36,7 @@ final class validateBackupItemConfig extends TestCase
             "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
             "'backupsPath' must not contain NUL",
             "'gzip' must not contain NUL",
+            "'hashCachePath' must be a non-empty path without NUL",
             "'daysToKeep' must be -1 or a positive integer",
             "'numberOfFilesToKeep' must be -1 or a positive integer",
         ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $messages));
@@ -62,5 +66,16 @@ final class validateBackupItemConfig extends TestCase
             "'daysToKeep' must be -1 or a positive integer",
             "'numberOfFilesToKeep' must be -1 or a positive integer",
         ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, validateBackupItemConfig($config)));
+    }
+
+    public function testEmptyHashCachePathIsInvalid(): void
+    {
+        $config = new BackupItemConfig();
+        $config->hashCachePath = '';
+
+        $this->assertSame(
+            ["'hashCachePath' must be a non-empty path without NUL"],
+            array_map(static fn (ConfigCheckMessage $message): string => $message->message, validateBackupItemConfig($config))
+        );
     }
 }

@@ -39,11 +39,30 @@ class RunParameters
 class BackupFileInfo
 {
     public function __construct(
-        public readonly string $path,
-        public readonly string $name,
-        public readonly int $modifiedAt,
-        public readonly int $size
-    ) {
+            public readonly string $path,
+            public readonly string $name,
+            public readonly int    $modifiedAt,
+            public readonly int    $size
+    )
+    {
+    }
+}
+
+enum DeletionReason
+{
+    case AgeExpired;
+    case Unchanged;
+    case FileCountExceeded;
+}
+
+class DeletionInfo
+{
+    public function __construct(
+            public readonly int|string     $index,
+            public readonly DeletionReason $reason,
+            public readonly ?int           $limit = null
+    )
+    {
     }
 }
 
@@ -70,6 +89,20 @@ class BackupItemConfig
     public int $numberOfFilesToKeep = -1;
 
     public bool $numberOfFilesToKeepSet = false;
+
+    /**
+     * If true, delete newer backups when their content matches the next older backup.
+     */
+    public bool $keepChangedFilesOnly = false;
+
+    public bool $keepChangedFilesOnlySet = false;
+
+    /**
+     * Directory used to store calculated backup hashes.
+     */
+    public string $hashCachePath = '/tmp';
+
+    public bool $hashCachePathSet = false;
 
     /**
      * If true, backups will be compressed with gzip.
@@ -251,8 +284,8 @@ function getConfig(string $configFileContents): array
         $config->title = 'Bad Config';
         foreach ($yamlParsingProblems as $yamlParsingProblem) {
             $configCheckMessages[] = new ConfigCheckMessage(
-                ConfigCheckMessageType::Error,
-                'YAML parsing error: ' . $yamlParsingProblem
+                    ConfigCheckMessageType::Error,
+                    'YAML parsing error: ' . $yamlParsingProblem
             );
         }
         return [$config, $configCheckMessages];
@@ -308,6 +341,12 @@ function getConfig(string $configFileContents): array
     if (!$filesDefaults->numberOfFilesToKeepSet) {
         $filesDefaults->numberOfFilesToKeep = $defaults->numberOfFilesToKeep;
     }
+    if (!$filesDefaults->keepChangedFilesOnlySet) {
+        $filesDefaults->keepChangedFilesOnly = $defaults->keepChangedFilesOnly;
+    }
+    if (!$filesDefaults->hashCachePathSet) {
+        $filesDefaults->hashCachePath = $defaults->hashCachePath;
+    }
     $filesDefaults->backupsPath ??= $defaults->backupsPath;
     $filesDefaults->tar ??= DefaultTar;
     $filesDefaults->gzip ??= $defaults->gzip;
@@ -319,6 +358,12 @@ function getConfig(string $configFileContents): array
     $mySqlDefaults->daysToKeep = $mySqlDefaults->daysToKeep !== -1 ? $mySqlDefaults->daysToKeep : $defaults->daysToKeep;
     if (!$mySqlDefaults->numberOfFilesToKeepSet) {
         $mySqlDefaults->numberOfFilesToKeep = $defaults->numberOfFilesToKeep;
+    }
+    if (!$mySqlDefaults->keepChangedFilesOnlySet) {
+        $mySqlDefaults->keepChangedFilesOnly = $defaults->keepChangedFilesOnly;
+    }
+    if (!$mySqlDefaults->hashCachePathSet) {
+        $mySqlDefaults->hashCachePath = $defaults->hashCachePath;
     }
     $mySqlDefaults->backupsPath ??= $defaults->backupsPath;
     $mySqlDefaults->mysqldump ??= DefaultMySqlDump;
@@ -357,6 +402,12 @@ function getConfig(string $configFileContents): array
                 $mysqlItemConfig->daysToKeep = $mysqlItemConfig->daysToKeep !== -1 ? $mysqlItemConfig->daysToKeep : $mySqlDefaults->daysToKeep;
                 if (!$mysqlItemConfig->numberOfFilesToKeepSet) {
                     $mysqlItemConfig->numberOfFilesToKeep = $mySqlDefaults->numberOfFilesToKeep;
+                }
+                if (!$mysqlItemConfig->keepChangedFilesOnlySet) {
+                    $mysqlItemConfig->keepChangedFilesOnly = $mySqlDefaults->keepChangedFilesOnly;
+                }
+                if (!$mysqlItemConfig->hashCachePathSet) {
+                    $mysqlItemConfig->hashCachePath = $mySqlDefaults->hashCachePath;
                 }
                 $mysqlItemConfig->mysqldump ??= $mySqlDefaults->mysqldump;
                 $mysqlItemConfig->gzip ??= $mySqlDefaults->gzip;
@@ -401,6 +452,12 @@ function getConfig(string $configFileContents): array
                 $filesItemConfig->daysToKeep = $filesItemConfig->daysToKeep !== -1 ? $filesItemConfig->daysToKeep : $filesDefaults->daysToKeep;
                 if (!$filesItemConfig->numberOfFilesToKeepSet) {
                     $filesItemConfig->numberOfFilesToKeep = $filesDefaults->numberOfFilesToKeep;
+                }
+                if (!$filesItemConfig->keepChangedFilesOnlySet) {
+                    $filesItemConfig->keepChangedFilesOnly = $filesDefaults->keepChangedFilesOnly;
+                }
+                if (!$filesItemConfig->hashCachePathSet) {
+                    $filesItemConfig->hashCachePath = $filesDefaults->hashCachePath;
                 }
                 $filesItemConfig->tar ??= $filesDefaults->tar;
                 $filesItemConfig->gzip ??= $filesDefaults->gzip;
@@ -458,6 +515,22 @@ function getBackupItemConfigFromArray(array $itemConfig): array
         $backupItemConfig->numberOfFilesToKeepSet = array_key_exists('numberOfFilesToKeep', $itemConfig);
     }
 
+    $keepChangedFilesOnly = $itemConfig['keepChangedFilesOnly'] ?? false;
+    if (!is_bool($keepChangedFilesOnly)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'keepChangedFilesOnly' should be a boolean");
+    } else {
+        $backupItemConfig->keepChangedFilesOnly = $keepChangedFilesOnly;
+        $backupItemConfig->keepChangedFilesOnlySet = array_key_exists('keepChangedFilesOnly', $itemConfig);
+    }
+
+    $hashCachePath = $itemConfig['hashCachePath'] ?? '/tmp';
+    if (!is_string($hashCachePath)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'hashCachePath' should be a string");
+    } else {
+        $backupItemConfig->hashCachePath = $hashCachePath;
+        $backupItemConfig->hashCachePathSet = array_key_exists('hashCachePath', $itemConfig);
+    }
+
     $compress = $itemConfig['compress'] ?? null;
     if ($compress !== null && !is_bool($compress)) {
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'compress' should be a boolean");
@@ -486,13 +559,13 @@ function validateBackupItemConfig(BackupItemConfig $itemConfig, bool $nameOnly =
     $configCheckMessages = [];
 
     if ($itemConfig->name !== null && (
-        in_array($itemConfig->name, ['', '.', '..'], true)
-        || preg_match('/[\s\x00-\x1F\x7F\/]/', $itemConfig->name) === 1
-        || preg_match('/[\p{Z}\p{Cc}]/u', $itemConfig->name) === 1
-    )) {
+                    in_array($itemConfig->name, ['', '.', '..'], true)
+                    || preg_match('/[\s\x00-\x1F\x7F\/]/', $itemConfig->name) === 1
+                    || preg_match('/[\p{Z}\p{Cc}]/u', $itemConfig->name) === 1
+            )) {
         $configCheckMessages[] = new ConfigCheckMessage(
-            ConfigCheckMessageType::Error,
-            "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'"
+                ConfigCheckMessageType::Error,
+                "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'"
         );
     }
 
@@ -506,16 +579,22 @@ function validateBackupItemConfig(BackupItemConfig $itemConfig, bool $nameOnly =
     if ($itemConfig->gzip !== null && str_contains($itemConfig->gzip, "\0")) {
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'gzip' must not contain NUL");
     }
+    if ($itemConfig->hashCachePath === '' || str_contains($itemConfig->hashCachePath, "\0")) {
+        $configCheckMessages[] = new ConfigCheckMessage(
+                ConfigCheckMessageType::Error,
+                "'hashCachePath' must be a non-empty path without NUL"
+        );
+    }
     if ($itemConfig->daysToKeep < -1 || $itemConfig->daysToKeep === 0) {
         $configCheckMessages[] = new ConfigCheckMessage(
-            ConfigCheckMessageType::Error,
-            "'daysToKeep' must be -1 or a positive integer"
+                ConfigCheckMessageType::Error,
+                "'daysToKeep' must be -1 or a positive integer"
         );
     }
     if ($itemConfig->numberOfFilesToKeep < -1 || $itemConfig->numberOfFilesToKeep === 0) {
         $configCheckMessages[] = new ConfigCheckMessage(
-            ConfigCheckMessageType::Error,
-            "'numberOfFilesToKeep' must be -1 or a positive integer"
+                ConfigCheckMessageType::Error,
+                "'numberOfFilesToKeep' must be -1 or a positive integer"
         );
     }
 
@@ -537,6 +616,10 @@ function getMysqlItemConfigFromArray(array $itemConfig): array
     $mysqlItemConfig->daysToKeep = $backupItemConfig->daysToKeep;
     $mysqlItemConfig->numberOfFilesToKeep = $backupItemConfig->numberOfFilesToKeep;
     $mysqlItemConfig->numberOfFilesToKeepSet = $backupItemConfig->numberOfFilesToKeepSet;
+    $mysqlItemConfig->keepChangedFilesOnly = $backupItemConfig->keepChangedFilesOnly;
+    $mysqlItemConfig->keepChangedFilesOnlySet = $backupItemConfig->keepChangedFilesOnlySet;
+    $mysqlItemConfig->hashCachePath = $backupItemConfig->hashCachePath;
+    $mysqlItemConfig->hashCachePathSet = $backupItemConfig->hashCachePathSet;
     $mysqlItemConfig->compress = $backupItemConfig->compress;
     $mysqlItemConfig->gzip = $backupItemConfig->gzip;
 
@@ -591,19 +674,19 @@ function getMysqlItemConfigFromArray(array $itemConfig): array
         $mysqlItemConfig->dbPassword = null;
     }
     foreach ([
-        'mysqldump' => $mysqlItemConfig->mysqldump,
-        'dbName' => $mysqlItemConfig->dbName,
-        'dbUser' => $mysqlItemConfig->dbUser,
-        'dbPassword' => $mysqlItemConfig->dbPassword,
-    ] as $setting => $value) {
+                     'mysqldump' => $mysqlItemConfig->mysqldump,
+                     'dbName' => $mysqlItemConfig->dbName,
+                     'dbUser' => $mysqlItemConfig->dbUser,
+                     'dbPassword' => $mysqlItemConfig->dbPassword,
+             ] as $setting => $value) {
         if ($value !== null && str_contains($value, "\0")) {
             $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'$setting' must not contain NUL");
         }
     }
     if ($mysqlItemConfig->container !== null && preg_match('/\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/', $mysqlItemConfig->container) !== 1) {
         $configCheckMessages[] = new ConfigCheckMessage(
-            ConfigCheckMessageType::Error,
-            "'container' must be a valid Docker container identifier"
+                ConfigCheckMessageType::Error,
+                "'container' must be a valid Docker container identifier"
         );
     }
     return [$mysqlItemConfig, $configCheckMessages];
@@ -624,6 +707,10 @@ function getFilesItemConfigFromArray(array $itemConfig): array
     $filesItemConfig->daysToKeep = $backupItemConfig->daysToKeep;
     $filesItemConfig->numberOfFilesToKeep = $backupItemConfig->numberOfFilesToKeep;
     $filesItemConfig->numberOfFilesToKeepSet = $backupItemConfig->numberOfFilesToKeepSet;
+    $filesItemConfig->keepChangedFilesOnly = $backupItemConfig->keepChangedFilesOnly;
+    $filesItemConfig->keepChangedFilesOnlySet = $backupItemConfig->keepChangedFilesOnlySet;
+    $filesItemConfig->hashCachePath = $backupItemConfig->hashCachePath;
+    $filesItemConfig->hashCachePathSet = $backupItemConfig->hashCachePathSet;
     $filesItemConfig->compress = $backupItemConfig->compress;
     $filesItemConfig->gzip = $backupItemConfig->gzip;
 
@@ -697,27 +784,27 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
         return false;
     }
     $cmd = sprintf(
-        '%s -u %s -- %s',
-        escapeshellarg($itemConfig->mysqldump),
-        escapeshellarg($itemConfig->dbUser),
-        escapeshellarg($itemConfig->dbName)
+            '%s -u %s -- %s',
+            escapeshellarg($itemConfig->mysqldump),
+            escapeshellarg($itemConfig->dbUser),
+            escapeshellarg($itemConfig->dbName)
     );
     $outputPath = $itemConfig->backupsPath . '/' . $itemConfig->name . '-' . $date;
     if ($itemConfig->compress) {
         $cmd .= sprintf(
-            ' | %s -c >%s',
-            escapeshellarg($itemConfig->gzip),
-            escapeshellarg($outputPath . '.sql.gz')
+                ' | %s -c >%s',
+                escapeshellarg($itemConfig->gzip),
+                escapeshellarg($outputPath . '.sql.gz')
         );
     } else {
         $cmd .= ' >' . escapeshellarg($outputPath . '.sql');
     }
     if ($itemConfig->container !== null) {
         $cmd = sprintf(
-            'MYSQL_PWD=%s docker exec -e MYSQL_PWD %s %s',
-            escapeshellarg($itemConfig->dbPassword ?? ''),
-            escapeshellarg($itemConfig->container),
-            $cmd
+                'MYSQL_PWD=%s docker exec -e MYSQL_PWD %s %s',
+                escapeshellarg($itemConfig->dbPassword ?? ''),
+                escapeshellarg($itemConfig->container),
+                $cmd
         );
     } else {
         $cmd = sprintf('MYSQL_PWD=%s %s', escapeshellarg($itemConfig->dbPassword ?? ''), $cmd);
@@ -731,8 +818,16 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
     if (!$params->silent) {
         printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
-    if ($itemConfig->daysToKeep !== -1 || $itemConfig->numberOfFilesToKeep !== -1) {
-        if (!cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params, $itemConfig->numberOfFilesToKeep)) {
+    if ($itemConfig->daysToKeep !== -1 || $itemConfig->numberOfFilesToKeep !== -1 || $itemConfig->keepChangedFilesOnly) {
+        if (!cleanUpBackups(
+                $itemConfig->backupsPath,
+                $itemConfig->name,
+                $itemConfig->daysToKeep,
+                $params,
+                $itemConfig->numberOfFilesToKeep,
+                $itemConfig->keepChangedFilesOnly,
+                $itemConfig->hashCachePath
+        )) {
             return false;
         }
     }
@@ -774,11 +869,11 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
     $flags = $itemConfig->compress ? '-zcf' : '-cf';
     $archivePath = $backupPath . '/' . $itemConfig->name . '-' . $date . '.tar.gz';
     $cmd = sprintf(
-        'cd / && %s %s %s -- %s',
-        escapeshellarg($itemConfig->tar),
-        $flags,
-        escapeshellarg($archivePath),
-        escapeshellarg($realPath)
+            'cd / && %s %s %s -- %s',
+            escapeshellarg($itemConfig->tar),
+            $flags,
+            escapeshellarg($archivePath),
+            escapeshellarg($realPath)
     );
     if (!runCommand($cmd, $params->silent, $params->dryRun)) {
         if (!$params->silent) {
@@ -789,8 +884,16 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
     if (!$params->silent) {
         printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
-    if ($itemConfig->daysToKeep !== -1 || $itemConfig->numberOfFilesToKeep !== -1) {
-        if (!cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params, $itemConfig->numberOfFilesToKeep)) {
+    if ($itemConfig->daysToKeep !== -1 || $itemConfig->numberOfFilesToKeep !== -1 || $itemConfig->keepChangedFilesOnly) {
+        if (!cleanUpBackups(
+                $itemConfig->backupsPath,
+                $itemConfig->name,
+                $itemConfig->daysToKeep,
+                $params,
+                $itemConfig->numberOfFilesToKeep,
+                $itemConfig->keepChangedFilesOnly,
+                $itemConfig->hashCachePath
+        )) {
             return false;
         }
     }
@@ -813,12 +916,17 @@ function getBackupFiles(string $backupDirectory, string $filePrefix): array
 
     $files = [];
     $directoryIterator = new RecursiveDirectoryIterator(
-        $backupDirectory,
-        FilesystemIterator::SKIP_DOTS | FilesystemIterator::CURRENT_AS_FILEINFO
+            $backupDirectory,
+            FilesystemIterator::SKIP_DOTS | FilesystemIterator::CURRENT_AS_FILEINFO
     );
     $iterator = new RecursiveIteratorIterator($directoryIterator);
     foreach ($iterator as $file) {
-        if ($file->isLink() || !$file->isFile() || !str_starts_with($file->getFilename(), $filePrefix)) {
+        if (
+                $file->isLink()
+                || !$file->isFile()
+                || !str_starts_with($file->getFilename(), $filePrefix)
+                || preg_match('/\A\.backup-tool\.hash\.[a-f0-9]{64}\z/i', $file->getFilename()) === 1
+        ) {
             continue;
         }
 
@@ -837,15 +945,86 @@ function getBackupFiles(string $backupDirectory, string $filePrefix): array
     return $files;
 }
 
+function getBackupHashCacheFile(BackupFileInfo $file, string $hashCachePath): string
+{
+    if ($hashCachePath === '' || str_contains($hashCachePath, "\0")) {
+        throw new InvalidArgumentException('hashCachePath must be a non-empty path without NUL');
+    }
+
+    $signature = hash('sha256', implode("\0", [
+            $file->path,
+            $file->name,
+            (string)$file->modifiedAt,
+            (string)$file->size,
+    ]));
+    return rtrim($hashCachePath, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . '.backup-tool.hash.' . $signature;
+}
+
+function getBackupFileHash(BackupFileInfo $file, string $hashCachePath, bool $writeCache = true): string
+{
+    $cacheFile = getBackupHashCacheFile($file, $hashCachePath);
+    if (is_link($cacheFile)) {
+        throw new RuntimeException("Hash cache file '$cacheFile' is a symbolic link");
+    }
+    if (file_exists($cacheFile)) {
+        if (!is_file($cacheFile)) {
+            throw new RuntimeException("Hash cache path '$cacheFile' is not a regular file");
+        }
+        $cachedHash = @file_get_contents($cacheFile);
+        if ($cachedHash === false) {
+            throw new RuntimeException("Could not read hash cache file '$cacheFile'");
+        }
+        $cachedHash = trim($cachedHash);
+        if (preg_match('/\A[a-f0-9]{64}\z/i', $cachedHash) === 1) {
+            return strtolower($cachedHash);
+        }
+    }
+
+    if (is_link($file->path) || !is_file($file->path)) {
+        throw new RuntimeException("Backup file '{$file->path}' is not a regular file");
+    }
+    $hash = @hash_file('sha256', $file->path);
+    if ($hash === false) {
+        throw new RuntimeException("Could not calculate hash for backup file '{$file->path}'");
+    }
+
+    if ($writeCache) {
+        if (!is_dir($hashCachePath) && !@mkdir($hashCachePath, 0777, true) && !is_dir($hashCachePath)) {
+            throw new RuntimeException("Could not create hash cache directory '$hashCachePath'");
+        }
+        $temporaryCacheFile = @tempnam($hashCachePath, '.backup-tool.hash.tmp.');
+        if ($temporaryCacheFile === false) {
+            throw new RuntimeException("Could not create temporary hash cache file in '$hashCachePath'");
+        }
+        try {
+            if (@file_put_contents($temporaryCacheFile, $hash . PHP_EOL, LOCK_EX) === false) {
+                throw new RuntimeException("Could not write temporary hash cache file '$temporaryCacheFile'");
+            }
+            if (!@rename($temporaryCacheFile, $cacheFile)) {
+                throw new RuntimeException("Could not write hash cache file '$cacheFile'");
+            }
+        } finally {
+            if (file_exists($temporaryCacheFile)) {
+                @unlink($temporaryCacheFile);
+            }
+        }
+    }
+
+    return $hash;
+}
+
 /**
  * @param BackupFileInfo[] $files
- * @return int[]
+ * @return DeletionInfo[]
  */
 function getBackupDeletionIndices(
-    array $files,
-    int $daysToKeep,
-    ?int $currentTime = null,
-    int $numberOfFilesToKeep = -1
+        array  $files,
+        int    $daysToKeep,
+        ?int   $currentTime = null,
+        int    $numberOfFilesToKeep = -1,
+        bool   $keepChangedFilesOnly = false,
+        string $hashCachePath = '/tmp',
+        bool   $dryRun = false
 ): array
 {
     if ($daysToKeep < -1 || $daysToKeep === 0) {
@@ -854,50 +1033,115 @@ function getBackupDeletionIndices(
     if ($numberOfFilesToKeep < -1 || $numberOfFilesToKeep === 0) {
         throw new InvalidArgumentException('numberOfFilesToKeep must be -1 or a positive integer');
     }
-    if ($daysToKeep === -1 && $numberOfFilesToKeep === -1) {
+    if ($daysToKeep === -1 && $numberOfFilesToKeep === -1 && !$keepChangedFilesOnly) {
         return [];
     }
 
     $currentTime ??= time();
-    $deletionIndices = [];
+    $deletionInfos = [];
+    $deletedIndices = [];
     $remainingFiles = [];
     foreach ($files as $index => $file) {
         if ($daysToKeep !== -1 && $currentTime >= $file->modifiedAt && intdiv($currentTime - $file->modifiedAt, 86400) > $daysToKeep) {
-            $deletionIndices[] = $index;
+            $deletionInfos[] = new DeletionInfo($index, DeletionReason::AgeExpired, $daysToKeep);
+            $deletedIndices[$index] = true;
         } else {
             $remainingFiles[$index] = $file;
         }
     }
 
-    if ($numberOfFilesToKeep !== -1 && count($remainingFiles) > $numberOfFilesToKeep) {
-        uasort($remainingFiles, static function (BackupFileInfo $left, BackupFileInfo $right): int {
+    if ($keepChangedFilesOnly && count($remainingFiles) > 1) {
+        $chronologicalFiles = $remainingFiles;
+        uasort($chronologicalFiles, static function (BackupFileInfo $left, BackupFileInfo $right): int {
             $modifiedAtOrder = $right->modifiedAt <=> $left->modifiedAt;
             return $modifiedAtOrder !== 0 ? $modifiedAtOrder : strcmp($left->path, $right->path);
         });
-        $excessFiles = array_slice($remainingFiles, $numberOfFilesToKeep, null, true);
-        array_push($deletionIndices, ...array_keys($excessFiles));
+        $chronologicalIndices = array_keys($chronologicalFiles);
+        $hashes = [];
+        for ($position = 0, $lastPosition = count($chronologicalIndices) - 1; $position < $lastPosition; $position++) {
+            $newerIndex = $chronologicalIndices[$position];
+            $olderIndex = $chronologicalIndices[$position + 1];
+            $newerFile = $remainingFiles[$newerIndex];
+            $olderFile = $remainingFiles[$olderIndex];
+            if ($newerFile->size !== $olderFile->size) {
+                continue;
+            }
+            $newerHashKey = $newerFile->path;
+            $olderHashKey = $olderFile->path;
+            $hashes[$newerHashKey] ??= getBackupFileHash($newerFile, $hashCachePath, !$dryRun);
+            $hashes[$olderHashKey] ??= getBackupFileHash($olderFile, $hashCachePath, !$dryRun);
+            if ($hashes[$newerHashKey] === $hashes[$olderHashKey]) {
+                $deletionInfos[] = new DeletionInfo($newerIndex, DeletionReason::Unchanged);
+                $deletedIndices[$newerIndex] = true;
+            }
+        }
     }
 
-    return $deletionIndices;
+    $retainedFiles = [];
+    foreach ($remainingFiles as $index => $file) {
+        if (!isset($deletedIndices[$index])) {
+            $retainedFiles[$index] = $file;
+        }
+    }
+    if ($numberOfFilesToKeep !== -1 && count($retainedFiles) > $numberOfFilesToKeep) {
+        uasort($retainedFiles, static function (BackupFileInfo $left, BackupFileInfo $right): int {
+            $modifiedAtOrder = $right->modifiedAt <=> $left->modifiedAt;
+            return $modifiedAtOrder !== 0 ? $modifiedAtOrder : strcmp($left->path, $right->path);
+        });
+        $excessFiles = array_slice($retainedFiles, $numberOfFilesToKeep, null, true);
+        foreach (array_keys($excessFiles) as $index) {
+            $deletionInfos[] = new DeletionInfo($index, DeletionReason::FileCountExceeded, $numberOfFilesToKeep);
+        }
+    }
+
+    return $deletionInfos;
 }
 
 /**
  * @param BackupFileInfo[] $files
- * @param int[] $indices
+ * @param DeletionInfo[] $deletionInfos
  */
-function deleteBackupFiles(array $files, array $indices, RunParameters $params): bool
+function deleteBackupFiles(array $files, array $deletionInfos, RunParameters $params, string $hashCachePath = '/tmp'): bool
 {
-    foreach ($indices as $index) {
-        if (!array_key_exists($index, $files)) {
-            printError(true, "Invalid backup file index '$index'");
+    foreach ($deletionInfos as $deletionInfo) {
+        if (!array_key_exists($deletionInfo->index, $files)) {
+            printError(true, "Invalid backup file index '{$deletionInfo->index}'");
             return false;
         }
     }
 
-    foreach (array_unique($indices) as $index) {
-        $file = $files[$index];
+    $uniqueDeletionInfos = [];
+    foreach ($deletionInfos as $deletionInfo) {
+        $uniqueDeletionInfos[$deletionInfo->index] ??= $deletionInfo;
+    }
+
+    if (!$params->dryRun) {
+        foreach ($uniqueDeletionInfos as $deletionInfo) {
+            $file = $files[$deletionInfo->index];
+            $cacheFile = getBackupHashCacheFile($file, $hashCachePath);
+            if (is_link($cacheFile)) {
+                if (!@unlink($cacheFile)) {
+                    printError(true, "Could not delete hash cache file '$cacheFile'");
+                    return false;
+                }
+            } elseif (file_exists($cacheFile)) {
+                if (!is_file($cacheFile) || !@unlink($cacheFile)) {
+                    printError(true, "Could not delete hash cache file '$cacheFile'");
+                    return false;
+                }
+            }
+        }
+    }
+
+    foreach ($uniqueDeletionInfos as $deletionInfo) {
+        $file = $files[$deletionInfo->index];
         if ($params->dryRun) {
-            print('[' . $file->path . ']');
+            $reasonText = match ($deletionInfo->reason) {
+                DeletionReason::AgeExpired => 'more than ' . $deletionInfo->limit . ' days old',
+                DeletionReason::Unchanged => 'no changes since the next older backup',
+                DeletionReason::FileCountExceeded => 'file count exceeded the limit of ' . $deletionInfo->limit,
+            };
+            print('[' . $file->path . '] ' . $reasonText);
             continue;
         }
 
@@ -905,20 +1149,30 @@ function deleteBackupFiles(array $files, array $indices, RunParameters $params):
             printError(true, "Could not delete backup file '{$file->path}'");
             return false;
         }
+        if (!$params->silent) {
+            $reasonText = match ($deletionInfo->reason) {
+                DeletionReason::AgeExpired => 'more than ' . $deletionInfo->limit . ' days old',
+                DeletionReason::Unchanged => 'no changes since the next older backup',
+                DeletionReason::FileCountExceeded => 'file count exceeded the limit of ' . $deletionInfo->limit,
+            };
+            printf("Deleted '%s': %s\n", $file->path, $reasonText);
+        }
     }
 
     return true;
 }
 
 function cleanUpBackups(
-    string $backupDirectory,
-    string $filePrefix,
-    int $daysToKeep,
-    RunParameters $params,
-    int $numberOfFilesToKeep = -1
+        string        $backupDirectory,
+        string        $filePrefix,
+        int           $daysToKeep,
+        RunParameters $params,
+        int           $numberOfFilesToKeep = -1,
+        bool          $keepChangedFilesOnly = false,
+        string        $hashCachePath = '/tmp'
 ): bool
 {
-    if ($daysToKeep === -1 && $numberOfFilesToKeep === -1) {
+    if ($daysToKeep === -1 && $numberOfFilesToKeep === -1 && !$keepChangedFilesOnly) {
         return true;
     }
 
@@ -929,8 +1183,16 @@ function cleanUpBackups(
 
     try {
         $files = getBackupFiles($backupDirectory, $filePrefix);
-        $indices = getBackupDeletionIndices($files, $daysToKeep, null, $numberOfFilesToKeep);
-        if (!deleteBackupFiles($files, $indices, $params)) {
+        $deletionInfos = getBackupDeletionIndices(
+                $files,
+                $daysToKeep,
+                null,
+                $numberOfFilesToKeep,
+                $keepChangedFilesOnly,
+                $hashCachePath,
+                $params->dryRun
+        );
+        if (!deleteBackupFiles($files, $deletionInfos, $params, $hashCachePath)) {
             if (!$params->silent) {
                 print("\n");
             }
@@ -990,13 +1252,13 @@ function runCommand(string $command, bool $silent, bool $dryRun): bool
         return true;
     }
     $process = proc_open(
-        ['/bin/bash', '-o', 'pipefail', '-c', $command],
-        [
-            0 => ['file', '/dev/null', 'r'],
-            1 => ['file', '/dev/null', 'w'],
-            2 => ['pipe', 'w'],
-        ],
-        $pipes
+            ['/bin/bash', '-o', 'pipefail', '-c', $command],
+            [
+                    0 => ['file', '/dev/null', 'r'],
+                    1 => ['file', '/dev/null', 'w'],
+                    2 => ['pipe', 'w'],
+            ],
+            $pipes
     );
     if (!is_resource($process)) {
         fwrite(STDERR, "ERROR: Could not start command using /bin/bash\n");

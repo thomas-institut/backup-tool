@@ -169,6 +169,55 @@ final class processFilesItem extends TestCase
         }
     }
 
+    public function testChangeOnlyRetentionRunsAfterSuccessfulArchiveWithoutOtherLimits(): void
+    {
+        $testDirectory = sys_get_temp_dir() . '/backup-tool-files-change-' . bin2hex(random_bytes(5));
+        $sourceDirectory = $testDirectory . '/source';
+        $backupDirectory = $testDirectory . '/backups';
+        $hashCachePath = $testDirectory . '/hashes';
+        mkdir($sourceDirectory, 0777, true);
+        mkdir($backupDirectory);
+        file_put_contents($sourceDirectory . '/data.txt', 'data');
+        $oldBackup = $backupDirectory . '/files-2026-12-01-100100.tar';
+        $newBackup = $backupDirectory . '/files-2026-12-01-100200.tar';
+
+        try {
+            $config = new FilesItemConfig();
+            $config->name = 'files';
+            $config->backupsPath = $backupDirectory;
+            $config->daysToKeep = -1;
+            $config->numberOfFilesToKeep = -1;
+            $config->keepChangedFilesOnly = false;
+            $config->hashCachePath = $hashCachePath;
+            $config->compress = false;
+            $config->tar = '/usr/bin/tar';
+            $config->path = $sourceDirectory;
+            $params = new RunParameters();
+            $params->silent = true;
+
+            $this->assertTrue(processFilesItem($config, '2026-12-01-100100', $params));
+            touch($oldBackup, time() - 10);
+            $config->keepChangedFilesOnly = true;
+            $this->assertTrue(processFilesItem($config, '2026-12-01-100200', $params));
+
+            $this->assertFileExists($oldBackup);
+            $this->assertFileDoesNotExist($newBackup);
+        } finally {
+            $directoryIterator = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($testDirectory, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($directoryIterator as $fileInfo) {
+                if ($fileInfo->isDir()) {
+                    rmdir($fileInfo->getPathname());
+                } else {
+                    unlink($fileInfo->getPathname());
+                }
+            }
+            rmdir($testDirectory);
+        }
+    }
+
     /** @param list<string> $arguments
      *  @return array{0:string, 1:string, 2:int}
      */

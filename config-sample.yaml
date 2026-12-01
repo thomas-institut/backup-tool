@@ -16,6 +16,10 @@ defaults:
   daysToKeep: -1
   # Maximum number of backup files to keep, default is -1 (unlimited)
   numberOfFilesToKeep: -1
+  # Delete newer backups when their content matches the next older backup; default is false
+  keepChangedFilesOnly: false
+  # Directory for SHA-256 hash cache files; default is /tmp
+  hashCachePath: /tmp
 
   # MySQL backup defaults
   mysql:

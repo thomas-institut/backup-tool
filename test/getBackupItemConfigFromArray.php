@@ -13,6 +13,8 @@ final class getBackupItemConfigFromArray extends TestCase
             'backupsPath' => '/backups',
             'daysToKeep' => 14,
             'numberOfFilesToKeep' => 5,
+            'keepChangedFilesOnly' => true,
+            'hashCachePath' => '/cache/backup-tool',
             'compress' => true,
             'gzip' => '/usr/bin/gzip',
         ]);
@@ -21,6 +23,8 @@ final class getBackupItemConfigFromArray extends TestCase
         $this->assertSame('/backups', $config->backupsPath);
         $this->assertSame(14, $config->daysToKeep);
         $this->assertSame(5, $config->numberOfFilesToKeep);
+        $this->assertTrue($config->keepChangedFilesOnly);
+        $this->assertSame('/cache/backup-tool', $config->hashCachePath);
         $this->assertTrue($config->compress);
         $this->assertSame('/usr/bin/gzip', $config->gzip);
         $this->assertSame([], $messages);
@@ -33,6 +37,8 @@ final class getBackupItemConfigFromArray extends TestCase
             'backupsPath' => false,
             'daysToKeep' => '14',
             'numberOfFilesToKeep' => '5',
+            'keepChangedFilesOnly' => 'yes',
+            'hashCachePath' => 42,
             'compress' => 'yes',
             'gzip' => [],
         ]);
@@ -47,6 +53,8 @@ final class getBackupItemConfigFromArray extends TestCase
             [ConfigCheckMessageType::Error, "'backupsPath' should be a string"],
             [ConfigCheckMessageType::Error, "'daysToKeep' should be an integer"],
             [ConfigCheckMessageType::Error, "'numberOfFilesToKeep' should be an integer"],
+            [ConfigCheckMessageType::Error, "'keepChangedFilesOnly' should be a boolean"],
+            [ConfigCheckMessageType::Error, "'hashCachePath' should be a string"],
             [ConfigCheckMessageType::Error, "'compress' should be a boolean"],
             [ConfigCheckMessageType::Error, "'gzip' should be a string"],
         ], array_map(static fn (ConfigCheckMessage $message): array => [$message->type, $message->message], $messages));
@@ -59,6 +67,7 @@ final class getBackupItemConfigFromArray extends TestCase
             'backupsPath' => "/backups\0/path",
             'daysToKeep' => -2,
             'numberOfFilesToKeep' => -2,
+            'hashCachePath' => "/cache\0/backup-tool",
             'gzip' => "/usr/bin/gzip\0--help",
         ]);
 
@@ -66,6 +75,7 @@ final class getBackupItemConfigFromArray extends TestCase
             "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
             "'backupsPath' must not contain NUL",
             "'gzip' must not contain NUL",
+            "'hashCachePath' must be a non-empty path without NUL",
             "'daysToKeep' must be -1 or a positive integer",
             "'numberOfFilesToKeep' must be -1 or a positive integer",
         ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $messages));
@@ -82,5 +92,19 @@ final class getBackupItemConfigFromArray extends TestCase
             "'daysToKeep' must be -1 or a positive integer",
             "'numberOfFilesToKeep' must be -1 or a positive integer",
         ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $messages));
+    }
+
+    public function testNewSettingsHaveSafeDefaultsAndRejectEmptyCachePath(): void
+    {
+        [$config, $messages] = getBackupItemConfigFromArray([]);
+        $this->assertFalse($config->keepChangedFilesOnly);
+        $this->assertSame('/tmp', $config->hashCachePath);
+        $this->assertSame([], $messages);
+
+        [, $messages] = getBackupItemConfigFromArray(['hashCachePath' => '']);
+        $this->assertSame(["'hashCachePath' must be a non-empty path without NUL"], array_map(
+            static fn (ConfigCheckMessage $message): string => $message->message,
+            $messages
+        ));
     }
 }

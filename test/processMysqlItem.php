@@ -167,4 +167,53 @@ final class processMysqlItem extends TestCase
             rmdir($testDirectory);
         }
     }
+
+    public function testChangeOnlyRetentionRunsAfterSuccessfulBackupWithoutOtherLimits(): void
+    {
+        $testDirectory = sys_get_temp_dir() . '/backup-tool-mysql-change-' . bin2hex(random_bytes(5));
+        $backupDirectory = $testDirectory . '/backups';
+        $hashCachePath = $testDirectory . '/hashes';
+        $oldBackup = $backupDirectory . '/database-old.sql';
+        $newBackup = $backupDirectory . '/database-2026-12-01-100200.sql';
+        $mysqldump = $testDirectory . '/mysqldump';
+        mkdir($backupDirectory, 0777, true);
+        file_put_contents($oldBackup, "identical dump\n");
+        touch($oldBackup, 1_700_000_100);
+
+        try {
+            file_put_contents($mysqldump, "#!/bin/sh\nprintf 'identical dump\\n'\n");
+            chmod($mysqldump, 0755);
+
+            $config = new MysqlItemConfig();
+            $config->name = 'database';
+            $config->backupsPath = $backupDirectory;
+            $config->daysToKeep = -1;
+            $config->numberOfFilesToKeep = -1;
+            $config->keepChangedFilesOnly = true;
+            $config->hashCachePath = $hashCachePath;
+            $config->compress = false;
+            $config->mysqldump = $mysqldump;
+            $config->dbName = 'application';
+            $config->dbUser = 'backup';
+            $params = new RunParameters();
+            $params->silent = true;
+
+            $this->assertTrue(processMysqlItem($config, '2026-12-01-100200', $params));
+            $this->assertFileExists($oldBackup);
+            $this->assertFileDoesNotExist($newBackup);
+        } finally {
+            foreach (glob($backupDirectory . '/*') ?: [] as $path) {
+                unlink($path);
+            }
+            if (is_dir($hashCachePath)) {
+                foreach (glob($hashCachePath . '/.backup-tool.hash.*') ?: [] as $path) {
+                    unlink($path);
+                }
+                rmdir($hashCachePath);
+            }
+            unlink($mysqldump);
+            rmdir($backupDirectory);
+            rmdir($testDirectory);
+        }
+    }
 }

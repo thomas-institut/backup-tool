@@ -18,17 +18,34 @@ final class deleteBackupFiles extends TestCase
             new BackupFileInfo($selectedPath, 'selected.sql', time(), 8),
             new BackupFileInfo($keptPath, 'kept.sql', time(), 4),
         ];
+        $cachePath = $backupDirectory . '/cache';
         $params = new RunParameters();
         $params->silent = true;
 
         try {
-            $this->assertTrue(deleteBackupFiles($files, [0], $params));
+            $selectedCacheFile = getBackupHashCacheFile($files[0], $cachePath);
+            mkdir($cachePath);
+            file_put_contents($selectedCacheFile, hash('sha256', 'selected'));
+
+            $this->assertTrue(deleteBackupFiles(
+                $files,
+                [new DeletionInfo(0, DeletionReason::AgeExpired, 30)],
+                $params,
+                $cachePath
+            ));
             $this->assertFileDoesNotExist($selectedPath);
+            $this->assertFileDoesNotExist($selectedCacheFile);
             $this->assertFileExists($keptPath);
-            $this->assertTrue(deleteBackupFiles([], [], $params));
+            $this->assertTrue(deleteBackupFiles([], [], $params, $cachePath));
         } finally {
             if (file_exists($keptPath)) {
                 unlink($keptPath);
+            }
+            if (is_dir($cachePath)) {
+                foreach (glob($cachePath . '/*') ?: [] as $cacheFile) {
+                    unlink($cacheFile);
+                }
+                rmdir($cachePath);
             }
             rmdir($backupDirectory);
         }
@@ -41,18 +58,20 @@ final class deleteBackupFiles extends TestCase
         $path = $backupDirectory . '/selected.sql';
         file_put_contents($path, 'selected');
         $files = [new BackupFileInfo($path, 'selected.sql', time(), 8)];
+        $cachePath = $backupDirectory . '/cache';
         $params = new RunParameters();
         $params->silent = true;
         $params->dryRun = true;
 
         try {
             ob_start();
-            $result = deleteBackupFiles($files, [0], $params);
+            $result = deleteBackupFiles($files, [new DeletionInfo(0, DeletionReason::AgeExpired, 30)], $params, $cachePath);
             $output = ob_get_clean();
 
             $this->assertTrue($result);
-            $this->assertSame('[' . $path . ']', $output);
+            $this->assertSame('[' . $path . '] more than 30 days old', $output);
             $this->assertFileExists($path);
+            $this->assertDirectoryDoesNotExist($cachePath);
         } finally {
             if (file_exists($path)) {
                 unlink($path);
@@ -79,9 +98,9 @@ final class deleteBackupFiles extends TestCase
         $params->silent = true;
 
         try {
-            $this->assertFalse(deleteBackupFiles($files, [0, 5], $params));
+            $this->assertFalse(deleteBackupFiles($files, [new DeletionInfo(0, DeletionReason::AgeExpired, 1), new DeletionInfo(5, DeletionReason::AgeExpired, 1)], $params));
             $this->assertFileExists($path);
-            $this->assertFalse(deleteBackupFiles($files, [1], $params));
+            $this->assertFalse(deleteBackupFiles($files, [new DeletionInfo(1, DeletionReason::AgeExpired, 1)], $params));
             $this->assertTrue(is_link($linkPath));
             $this->assertFileExists($targetPath);
         } finally {
