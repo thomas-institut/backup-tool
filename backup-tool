@@ -65,6 +65,13 @@ class BackupItemConfig
     public int $daysToKeep = -1;
 
     /**
+     * Maximum number of backup files to keep. If set to -1, backups will never be deleted by count.
+     */
+    public int $numberOfFilesToKeep = -1;
+
+    public bool $numberOfFilesToKeepSet = false;
+
+    /**
      * If true, backups will be compressed with gzip.
      */
     public ?bool $compress = null;
@@ -298,6 +305,9 @@ function getConfig(string $configFileContents): array
     }
 
     $filesDefaults->daysToKeep = $filesDefaults->daysToKeep !== -1 ? $filesDefaults->daysToKeep : $defaults->daysToKeep;
+    if (!$filesDefaults->numberOfFilesToKeepSet) {
+        $filesDefaults->numberOfFilesToKeep = $defaults->numberOfFilesToKeep;
+    }
     $filesDefaults->backupsPath ??= $defaults->backupsPath;
     $filesDefaults->tar ??= DefaultTar;
     $filesDefaults->gzip ??= $defaults->gzip;
@@ -307,6 +317,9 @@ function getConfig(string $configFileContents): array
     }
 
     $mySqlDefaults->daysToKeep = $mySqlDefaults->daysToKeep !== -1 ? $mySqlDefaults->daysToKeep : $defaults->daysToKeep;
+    if (!$mySqlDefaults->numberOfFilesToKeepSet) {
+        $mySqlDefaults->numberOfFilesToKeep = $defaults->numberOfFilesToKeep;
+    }
     $mySqlDefaults->backupsPath ??= $defaults->backupsPath;
     $mySqlDefaults->mysqldump ??= DefaultMySqlDump;
     $mySqlDefaults->gzip ??= DefaultGzip;
@@ -342,6 +355,9 @@ function getConfig(string $configFileContents): array
                 }
                 $mysqlItemConfig->backupsPath ??= $mySqlDefaults->backupsPath;
                 $mysqlItemConfig->daysToKeep = $mysqlItemConfig->daysToKeep !== -1 ? $mysqlItemConfig->daysToKeep : $mySqlDefaults->daysToKeep;
+                if (!$mysqlItemConfig->numberOfFilesToKeepSet) {
+                    $mysqlItemConfig->numberOfFilesToKeep = $mySqlDefaults->numberOfFilesToKeep;
+                }
                 $mysqlItemConfig->mysqldump ??= $mySqlDefaults->mysqldump;
                 $mysqlItemConfig->gzip ??= $mySqlDefaults->gzip;
                 $mysqlItemConfig->compress ??= $mySqlDefaults->compress;
@@ -383,6 +399,9 @@ function getConfig(string $configFileContents): array
                 }
                 $filesItemConfig->backupsPath ??= $filesDefaults->backupsPath;
                 $filesItemConfig->daysToKeep = $filesItemConfig->daysToKeep !== -1 ? $filesItemConfig->daysToKeep : $filesDefaults->daysToKeep;
+                if (!$filesItemConfig->numberOfFilesToKeepSet) {
+                    $filesItemConfig->numberOfFilesToKeep = $filesDefaults->numberOfFilesToKeep;
+                }
                 $filesItemConfig->tar ??= $filesDefaults->tar;
                 $filesItemConfig->gzip ??= $filesDefaults->gzip;
                 $filesItemConfig->compress ??= $filesDefaults->compress;
@@ -429,6 +448,14 @@ function getBackupItemConfigFromArray(array $itemConfig): array
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'daysToKeep' should be an integer");
     } else {
         $backupItemConfig->daysToKeep = $daysToKeep;
+    }
+
+    $numberOfFilesToKeep = $itemConfig['numberOfFilesToKeep'] ?? -1;
+    if (!is_int($numberOfFilesToKeep)) {
+        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'numberOfFilesToKeep' should be an integer");
+    } else {
+        $backupItemConfig->numberOfFilesToKeep = $numberOfFilesToKeep;
+        $backupItemConfig->numberOfFilesToKeepSet = array_key_exists('numberOfFilesToKeep', $itemConfig);
     }
 
     $compress = $itemConfig['compress'] ?? null;
@@ -479,10 +506,16 @@ function validateBackupItemConfig(BackupItemConfig $itemConfig, bool $nameOnly =
     if ($itemConfig->gzip !== null && str_contains($itemConfig->gzip, "\0")) {
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'gzip' must not contain NUL");
     }
-    if ($itemConfig->daysToKeep < -1) {
+    if ($itemConfig->daysToKeep < -1 || $itemConfig->daysToKeep === 0) {
         $configCheckMessages[] = new ConfigCheckMessage(
             ConfigCheckMessageType::Error,
-            "'daysToKeep' must be -1 or a non-negative integer"
+            "'daysToKeep' must be -1 or a positive integer"
+        );
+    }
+    if ($itemConfig->numberOfFilesToKeep < -1 || $itemConfig->numberOfFilesToKeep === 0) {
+        $configCheckMessages[] = new ConfigCheckMessage(
+            ConfigCheckMessageType::Error,
+            "'numberOfFilesToKeep' must be -1 or a positive integer"
         );
     }
 
@@ -502,6 +535,8 @@ function getMysqlItemConfigFromArray(array $itemConfig): array
     $mysqlItemConfig->name = $backupItemConfig->name;
     $mysqlItemConfig->backupsPath = $backupItemConfig->backupsPath;
     $mysqlItemConfig->daysToKeep = $backupItemConfig->daysToKeep;
+    $mysqlItemConfig->numberOfFilesToKeep = $backupItemConfig->numberOfFilesToKeep;
+    $mysqlItemConfig->numberOfFilesToKeepSet = $backupItemConfig->numberOfFilesToKeepSet;
     $mysqlItemConfig->compress = $backupItemConfig->compress;
     $mysqlItemConfig->gzip = $backupItemConfig->gzip;
 
@@ -587,6 +622,8 @@ function getFilesItemConfigFromArray(array $itemConfig): array
     $filesItemConfig->name = $backupItemConfig->name;
     $filesItemConfig->backupsPath = $backupItemConfig->backupsPath;
     $filesItemConfig->daysToKeep = $backupItemConfig->daysToKeep;
+    $filesItemConfig->numberOfFilesToKeep = $backupItemConfig->numberOfFilesToKeep;
+    $filesItemConfig->numberOfFilesToKeepSet = $backupItemConfig->numberOfFilesToKeepSet;
     $filesItemConfig->compress = $backupItemConfig->compress;
     $filesItemConfig->gzip = $backupItemConfig->gzip;
 
@@ -694,8 +731,8 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
     if (!$params->silent) {
         printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
-    if ($itemConfig->daysToKeep !== -1) {
-        if (!cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params)) {
+    if ($itemConfig->daysToKeep !== -1 || $itemConfig->numberOfFilesToKeep !== -1) {
+        if (!cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params, $itemConfig->numberOfFilesToKeep)) {
             return false;
         }
     }
@@ -752,8 +789,8 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
     if (!$params->silent) {
         printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
-    if ($itemConfig->daysToKeep !== -1) {
-        if (!cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params)) {
+    if ($itemConfig->daysToKeep !== -1 || $itemConfig->numberOfFilesToKeep !== -1) {
+        if (!cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params, $itemConfig->numberOfFilesToKeep)) {
             return false;
         }
     }
@@ -804,21 +841,41 @@ function getBackupFiles(string $backupDirectory, string $filePrefix): array
  * @param BackupFileInfo[] $files
  * @return int[]
  */
-function getBackupDeletionIndices(array $files, int $daysToKeep, ?int $currentTime = null): array
+function getBackupDeletionIndices(
+    array $files,
+    int $daysToKeep,
+    ?int $currentTime = null,
+    int $numberOfFilesToKeep = -1
+): array
 {
-    if ($daysToKeep === -1) {
-        return [];
+    if ($daysToKeep < -1 || $daysToKeep === 0) {
+        throw new InvalidArgumentException('daysToKeep must be -1 or a positive integer');
     }
-    if ($daysToKeep < 0) {
-        throw new InvalidArgumentException('daysToKeep must be -1 or a non-negative integer');
+    if ($numberOfFilesToKeep < -1 || $numberOfFilesToKeep === 0) {
+        throw new InvalidArgumentException('numberOfFilesToKeep must be -1 or a positive integer');
+    }
+    if ($daysToKeep === -1 && $numberOfFilesToKeep === -1) {
+        return [];
     }
 
     $currentTime ??= time();
     $deletionIndices = [];
+    $remainingFiles = [];
     foreach ($files as $index => $file) {
-        if ($currentTime >= $file->modifiedAt && intdiv($currentTime - $file->modifiedAt, 86400) > $daysToKeep) {
+        if ($daysToKeep !== -1 && $currentTime >= $file->modifiedAt && intdiv($currentTime - $file->modifiedAt, 86400) > $daysToKeep) {
             $deletionIndices[] = $index;
+        } else {
+            $remainingFiles[$index] = $file;
         }
+    }
+
+    if ($numberOfFilesToKeep !== -1 && count($remainingFiles) > $numberOfFilesToKeep) {
+        uasort($remainingFiles, static function (BackupFileInfo $left, BackupFileInfo $right): int {
+            $modifiedAtOrder = $right->modifiedAt <=> $left->modifiedAt;
+            return $modifiedAtOrder !== 0 ? $modifiedAtOrder : strcmp($left->path, $right->path);
+        });
+        $excessFiles = array_slice($remainingFiles, $numberOfFilesToKeep, null, true);
+        array_push($deletionIndices, ...array_keys($excessFiles));
     }
 
     return $deletionIndices;
@@ -853,20 +910,26 @@ function deleteBackupFiles(array $files, array $indices, RunParameters $params):
     return true;
 }
 
-function cleanUpBackups(string $backupDirectory, string $filePrefix, int $daysToKeep, RunParameters $params): bool
+function cleanUpBackups(
+    string $backupDirectory,
+    string $filePrefix,
+    int $daysToKeep,
+    RunParameters $params,
+    int $numberOfFilesToKeep = -1
+): bool
 {
-    if ($daysToKeep === -1) {
+    if ($daysToKeep === -1 && $numberOfFilesToKeep === -1) {
         return true;
     }
 
     $cleaningStart = microtime(true);
     if (!$params->silent) {
-        printf("  Cleaning up backup directories, keeping last %d days...", $daysToKeep);
+        print("  Cleaning up backups...");
     }
 
     try {
         $files = getBackupFiles($backupDirectory, $filePrefix);
-        $indices = getBackupDeletionIndices($files, $daysToKeep);
+        $indices = getBackupDeletionIndices($files, $daysToKeep, null, $numberOfFilesToKeep);
         if (!deleteBackupFiles($files, $indices, $params)) {
             if (!$params->silent) {
                 print("\n");

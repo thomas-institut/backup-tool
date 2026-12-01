@@ -13,6 +13,7 @@ final class validateBackupItemConfig extends TestCase
         $config->backupsPath = '/backups with spaces/' . "'quoted'/" . '$HOME';
         $config->gzip = '/usr/bin/gzip';
         $config->daysToKeep = 14;
+        $config->numberOfFilesToKeep = 5;
 
         $this->assertSame([], validateBackupItemConfig($config));
     }
@@ -24,6 +25,7 @@ final class validateBackupItemConfig extends TestCase
         $config->backupsPath = "/backups\0/path";
         $config->gzip = "/usr/bin/gzip\0--help";
         $config->daysToKeep = -2;
+        $config->numberOfFilesToKeep = -2;
 
         $messages = validateBackupItemConfig($config);
 
@@ -31,7 +33,8 @@ final class validateBackupItemConfig extends TestCase
             "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
             "'backupsPath' must not contain NUL",
             "'gzip' must not contain NUL",
-            "'daysToKeep' must be -1 or a non-negative integer",
+            "'daysToKeep' must be -1 or a positive integer",
+            "'numberOfFilesToKeep' must be -1 or a positive integer",
         ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $messages));
     }
 
@@ -47,5 +50,17 @@ final class validateBackupItemConfig extends TestCase
             static fn (ConfigCheckMessage $message): string => $message->message,
             $messages
         ));
+    }
+
+    public function testZeroRetentionLimitsAreInvalid(): void
+    {
+        $config = new BackupItemConfig();
+        $config->daysToKeep = 0;
+        $config->numberOfFilesToKeep = 0;
+
+        $this->assertSame([
+            "'daysToKeep' must be -1 or a positive integer",
+            "'numberOfFilesToKeep' must be -1 or a positive integer",
+        ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, validateBackupItemConfig($config)));
     }
 }

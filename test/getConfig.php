@@ -51,6 +51,7 @@ title: Backups
 defaults:
   backupsPath: /common-backups
   daysToKeep: 10
+  numberOfFilesToKeep: 40
   compress: true
   gzip: /common-gzip
   mysql:
@@ -62,6 +63,7 @@ defaults:
     dbPassword: mysql-password
   files:
     daysToKeep: 30
+    numberOfFilesToKeep: 5
     compress: false
     tar: /files-tar
 mysql:
@@ -69,6 +71,7 @@ mysql:
   overridden:
     backupsPath: /item-backups
     daysToKeep: 7
+    numberOfFilesToKeep: -1
     compress: false
     gzip: /item-gzip
     mysqldump: /item-dump
@@ -81,6 +84,7 @@ files:
     path: /srv/application
     backupsPath: /item-files-backups
     daysToKeep: 5
+    numberOfFilesToKeep: 3
     compress: true
     gzip: /item-files-gzip
     tar: /item-tar
@@ -95,6 +99,7 @@ YAML);
         $this->assertSame('inherited', $inheritedMysql->dbName);
         $this->assertSame('/mysql-backups', $inheritedMysql->backupsPath);
         $this->assertSame(20, $inheritedMysql->daysToKeep);
+        $this->assertSame(40, $inheritedMysql->numberOfFilesToKeep);
         $this->assertTrue($inheritedMysql->compress);
         $this->assertSame('/mysql-gzip', $inheritedMysql->gzip);
         $this->assertSame('/mysql-dump', $inheritedMysql->mysqldump);
@@ -105,6 +110,7 @@ YAML);
         $this->assertSame('item-database', $overriddenMysql->dbName);
         $this->assertSame('/item-backups', $overriddenMysql->backupsPath);
         $this->assertSame(7, $overriddenMysql->daysToKeep);
+        $this->assertSame(-1, $overriddenMysql->numberOfFilesToKeep);
         $this->assertFalse($overriddenMysql->compress);
         $this->assertSame('/item-gzip', $overriddenMysql->gzip);
         $this->assertSame('/item-dump', $overriddenMysql->mysqldump);
@@ -115,6 +121,7 @@ YAML);
         $this->assertSame('inherited', $inheritedFiles->name);
         $this->assertSame('/common-backups', $inheritedFiles->backupsPath);
         $this->assertSame(30, $inheritedFiles->daysToKeep);
+        $this->assertSame(5, $inheritedFiles->numberOfFilesToKeep);
         $this->assertFalse($inheritedFiles->compress);
         $this->assertSame('/common-gzip', $inheritedFiles->gzip);
         $this->assertSame('/files-tar', $inheritedFiles->tar);
@@ -123,6 +130,7 @@ YAML);
         $this->assertSame('overridden', $overriddenFiles->name);
         $this->assertSame('/item-files-backups', $overriddenFiles->backupsPath);
         $this->assertSame(5, $overriddenFiles->daysToKeep);
+        $this->assertSame(3, $overriddenFiles->numberOfFilesToKeep);
         $this->assertTrue($overriddenFiles->compress);
         $this->assertSame('/item-files-gzip', $overriddenFiles->gzip);
         $this->assertSame('/item-tar', $overriddenFiles->tar);

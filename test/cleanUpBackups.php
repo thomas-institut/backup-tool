@@ -58,23 +58,29 @@ final class cleanUpBackups extends TestCase
         $backupDirectory = sys_get_temp_dir() . '/backup-tool-dry-run-' . bin2hex(random_bytes(5));
         mkdir($backupDirectory);
         $path = $backupDirectory . '/backup-old.sql';
+        $newerPath = $backupDirectory . '/backup-new.sql';
         file_put_contents($path, 'old backup');
-        touch($path, time() - 3 * 86400);
+        file_put_contents($newerPath, 'new backup');
+        touch($path, time() - 100);
+        touch($newerPath, time());
         $params = new RunParameters();
         $params->silent = true;
         $params->dryRun = true;
 
         try {
             ob_start();
-            $result = cleanUpBackups($backupDirectory, 'backup', 1, $params);
+            $result = cleanUpBackups($backupDirectory, 'backup', -1, $params, 1);
             $output = ob_get_clean();
 
             $this->assertTrue($result);
             $this->assertSame('[' . $path . ']', $output);
             $this->assertFileExists($path);
+            $this->assertFileExists($newerPath);
         } finally {
-            if (file_exists($path)) {
-                unlink($path);
+            foreach ([$path, $newerPath] as $cleanupPath) {
+                if (file_exists($cleanupPath)) {
+                    unlink($cleanupPath);
+                }
             }
             rmdir($backupDirectory);
         }
@@ -103,6 +109,55 @@ final class cleanUpBackups extends TestCase
             $this->assertTrue($result);
             $this->assertSame('', $output);
         } finally {
+            rmdir($backupDirectory);
+        }
+    }
+
+    public function testCountOnlyCleanupKeepsTheNewestFiles(): void
+    {
+        $backupDirectory = sys_get_temp_dir() . '/backup-tool-count-cleanup-' . bin2hex(random_bytes(5));
+        mkdir($backupDirectory);
+        $oldPath = $backupDirectory . '/backup-old.sql';
+        $middlePath = $backupDirectory . '/backup-middle.sql';
+        $newPath = $backupDirectory . '/backup-new.sql';
+        foreach ([$oldPath, $middlePath, $newPath] as $path) {
+            file_put_contents($path, 'backup');
+        }
+        touch($oldPath, 1_700_000_000);
+        touch($middlePath, 1_700_000_100);
+        touch($newPath, 1_700_000_200);
+        $params = new RunParameters();
+        $params->silent = true;
+
+        try {
+            $this->assertTrue(cleanUpBackups($backupDirectory, 'backup', -1, $params, 2));
+            $this->assertFileDoesNotExist($oldPath);
+            $this->assertFileExists($middlePath);
+            $this->assertFileExists($newPath);
+        } finally {
+            foreach ([$oldPath, $middlePath, $newPath] as $path) {
+                if (file_exists($path)) {
+                    unlink($path);
+                }
+            }
+            rmdir($backupDirectory);
+        }
+    }
+
+    public function testZeroRetentionIsReportedAsFailureWithoutDeletingFiles(): void
+    {
+        $backupDirectory = sys_get_temp_dir() . '/backup-tool-zero-retention-' . bin2hex(random_bytes(5));
+        mkdir($backupDirectory);
+        $path = $backupDirectory . '/backup.sql';
+        file_put_contents($path, 'backup');
+        $params = new RunParameters();
+        $params->silent = true;
+
+        try {
+            $this->assertFalse(cleanUpBackups($backupDirectory, 'backup', -1, $params, 0));
+            $this->assertFileExists($path);
+        } finally {
+            unlink($path);
             rmdir($backupDirectory);
         }
     }

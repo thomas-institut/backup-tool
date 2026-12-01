@@ -14,6 +14,8 @@ defaults:
   gzip: /usr/bin/gzip
   # Days of backups to keep, default is -1 (forever)
   daysToKeep: -1
+  # Maximum number of backup files to keep, default is -1 (unlimited)
+  numberOfFilesToKeep: -1
 
   # MySQL backup defaults
   mysql:
@@ -48,6 +50,8 @@ mysql:
     backupsPath: /path/to/backups
     # override daysToKeep
     daysToKeep: 7
+    # override numberOfFilesToKeep
+    numberOfFilesToKeep: 10
 
   # Sample minimal item: name, dbName default to testDb2. Will be valid if the defaults specify
   # backupsPath, dbUser and dbPassword

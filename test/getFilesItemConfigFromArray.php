@@ -12,6 +12,7 @@ final class getFilesItemConfigFromArray extends TestCase
             'name' => 'documents',
             'backupsPath' => '/backups',
             'daysToKeep' => 14,
+            'numberOfFilesToKeep' => 5,
             'compress' => true,
             'gzip' => '/usr/bin/gzip',
             'tar' => '/usr/bin/tar',
@@ -21,6 +22,7 @@ final class getFilesItemConfigFromArray extends TestCase
         $this->assertSame('documents', $config->name);
         $this->assertSame('/backups', $config->backupsPath);
         $this->assertSame(14, $config->daysToKeep);
+        $this->assertSame(5, $config->numberOfFilesToKeep);
         $this->assertTrue($config->compress);
         $this->assertSame('/usr/bin/gzip', $config->gzip);
         $this->assertSame('/usr/bin/tar', $config->tar);

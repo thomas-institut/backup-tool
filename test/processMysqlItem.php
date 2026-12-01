@@ -123,4 +123,48 @@ final class processMysqlItem extends TestCase
             rmdir($testDirectory);
         }
     }
+
+    public function testCountRetentionRunsAfterSuccessfulBackupWhenAgeRetentionIsDisabled(): void
+    {
+        $testDirectory = sys_get_temp_dir() . '/backup-tool-mysql-count-' . bin2hex(random_bytes(5));
+        $backupDirectory = $testDirectory . '/backups';
+        $oldBackup = $backupDirectory . '/database-old.sql';
+        $recentBackup = $backupDirectory . '/database-recent.sql';
+        $mysqldump = $testDirectory . '/mysqldump';
+        mkdir($backupDirectory, 0777, true);
+        file_put_contents($oldBackup, 'old backup');
+        file_put_contents($recentBackup, 'recent backup');
+        touch($oldBackup, time() - 200);
+        touch($recentBackup, time() - 100);
+
+        try {
+            file_put_contents($mysqldump, "#!/bin/sh\nprintf 'new backup\\n'\n");
+            chmod($mysqldump, 0755);
+
+            $config = new MysqlItemConfig();
+            $config->name = 'database';
+            $config->backupsPath = $backupDirectory;
+            $config->daysToKeep = -1;
+            $config->numberOfFilesToKeep = 2;
+            $config->compress = false;
+            $config->mysqldump = $mysqldump;
+            $config->dbName = 'application';
+            $config->dbUser = 'backup';
+            $params = new RunParameters();
+            $params->silent = true;
+
+            $this->assertTrue(processMysqlItem($config, '2026-12-01-100200', $params));
+            $this->assertFileDoesNotExist($oldBackup);
+            $this->assertFileExists($recentBackup);
+            $this->assertFileExists($backupDirectory . '/database-2026-12-01-100200.sql');
+        } finally {
+            foreach ([$oldBackup, $recentBackup, $mysqldump, $backupDirectory . '/database-2026-12-01-100200.sql'] as $path) {
+                if (file_exists($path)) {
+                    unlink($path);
+                }
+            }
+            rmdir($backupDirectory);
+            rmdir($testDirectory);
+        }
+    }
 }

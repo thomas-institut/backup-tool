@@ -31,7 +31,7 @@ sudo ./backup-tool --dry-run /etc/backup-tool.yml
 
 Each backup name includes the run start time in `YYYY-MM-DD-HHMMSS` form. MySQL backups are named `<name>-<timestamp>.sql.gz` when compressed and `<name>-<timestamp>.sql` otherwise. File archives use the name `<name>-<timestamp>.tar.gz`.
 
-When an item's `daysToKeep` is not `-1`, the tool recursively checks regular files in that item's backup directory and deletes matching files whose names begin with its `name` and whose modification times are more than the configured number of complete 24-hour periods old. Cleanup matches by literal name prefix, not by archive extension; it does not follow or delete symbolic links and does not remove directories. `--dry-run` lists the paths that cleanup would delete without removing them.
+Cleanup recursively checks regular files in an item's backup directory whose names begin with its `name` (a literal prefix, not an archive-extension match). When `daysToKeep` is enabled, files more than the configured number of complete 24-hour periods old are selected first. Then, when `numberOfFilesToKeep` is enabled, only the newest remaining files by modification time are kept up to that maximum. Either setting can be `-1` to disable that criterion; both default to `-1`, which disables cleanup. Neither setting may be `0`. Cleanup does not follow or delete symbolic links or remove directories. `--dry-run` lists the paths that cleanup would delete without removing them.
 
 ## Configuration
 
@@ -45,6 +45,7 @@ defaults:
   compress: true
   gzip: /usr/bin/gzip
   daysToKeep: 30
+  numberOfFilesToKeep: -1
   mysql:
     dbUser: backup
     dbPassword: change-me
@@ -75,11 +76,11 @@ Settings are interpreted as follows:
 | Key | Meaning |
 | --- | --- |
 | `title` | Heading printed at the start of a non-silent run. Defaults to `Backup Tool`. |
-| `defaults` | Shared defaults for `backupsPath`, `compress`, `gzip`, and `daysToKeep`. `backupsPath` has no built-in value; `compress` defaults to `true`, and `daysToKeep` defaults to `-1` (keep backups indefinitely). |
+| `defaults` | Shared defaults for `backupsPath`, `compress`, `gzip`, `daysToKeep`, and `numberOfFilesToKeep`. `backupsPath` has no built-in value; `compress` defaults to `true`, and both retention settings default to `-1` (keep backups indefinitely by that criterion). |
 | `defaults.mysql` | Defaults for MySQL items, including `dbUser`, `dbPassword`, `container`, and `mysqldump`; shared backup settings can also be overridden here. `mysqldump` defaults to `/usr/bin/mysqldump`. |
 | `defaults.files` | Defaults for file items, including `tar`; shared backup settings can also be overridden here. `tar` defaults to `/usr/bin/tar`. |
-| `mysql` | Mapping of item keys to database settings. An item can set `name`, `dbName`, `backupsPath`, `daysToKeep`, `compress`, `gzip`, `dbUser`, `dbPassword`, `container`, and `mysqldump`. The item key is the default `name`, and `dbName` defaults to `name`. |
-| `files` | Mapping of item keys to either a source path string or a settings mapping. A mapping can set `name`, `path`, `backupsPath`, `daysToKeep`, `compress`, `gzip`, and `tar`. The item key is the default `name`; `path` must be set for mapping-form items. Existing source paths are resolved from the process working directory and archived; missing paths are skipped. Relative backup destinations are resolved before the archive command changes directory. |
+| `mysql` | Mapping of item keys to database settings. An item can set `name`, `dbName`, `backupsPath`, `daysToKeep`, `numberOfFilesToKeep`, `compress`, `gzip`, `dbUser`, `dbPassword`, `container`, and `mysqldump`. The item key is the default `name`, and `dbName` defaults to `name`. |
+| `files` | Mapping of item keys to either a source path string or a settings mapping. A mapping can set `name`, `path`, `backupsPath`, `daysToKeep`, `numberOfFilesToKeep`, `compress`, `gzip`, and `tar`. The item key is the default `name`; `path` must be set for mapping-form items. Existing source paths are resolved from the process working directory and archived; missing paths are skipped. Relative backup destinations are resolved before the archive command changes directory. |
 | `gzip` | Defaults to `/usr/bin/gzip`; used when compression is enabled. It can be set in shared defaults or overridden for an item. |
 
-Names used to create backup files must be non-empty and cannot contain whitespace, `/`, NUL, `.` or `..`; other valid Unix filename characters are allowed. `daysToKeep` must be `-1` or a non-negative integer. Paths, database values, and executable paths are shell-quoted, so spaces and shell-special characters in those values are supported; NUL is not allowed. The `tar`, `gzip`, and `mysqldump` settings must each be a path to a single executable, not a command line with extra arguments. A Docker `container` must be a valid container name or ID. Cleanup treats the item name as a literal filename prefix. The tool reports command and item configuration failures even in silent mode, skips retention cleanup for an item whose backup command failed, continues processing other items, and exits with a nonzero status if any item fails.
+Names used to create backup files must be non-empty and cannot contain whitespace, `/`, NUL, `.` or `..`; other valid Unix filename characters are allowed. `daysToKeep` and `numberOfFilesToKeep` must each be `-1` or a positive integer; `0` is rejected to prevent deleting the backup just generated. Paths, database values, and executable paths are shell-quoted, so spaces and shell-special characters in those values are supported; NUL is not allowed. The `tar`, `gzip`, and `mysqldump` settings must each be a path to a single executable, not a command line with extra arguments. A Docker `container` must be a valid container name or ID. Cleanup treats the item name as a literal filename prefix. The tool reports command and item configuration failures even in silent mode, skips retention cleanup for an item whose backup command failed, continues processing other items, and exits with a nonzero status if any item fails.
