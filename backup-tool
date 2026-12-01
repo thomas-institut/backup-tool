@@ -24,7 +24,6 @@ const Version = 'BackupTool 1.0.0 (2026 Nov 29)';
 const DefaultMySqlDump = '/usr/bin/mysqldump';
 const DefaultTar = '/usr/bin/tar';
 const DefaultGzip = '/usr/bin/gzip';
-const DefaultFind = '/usr/bin/find';
 
 global $argv;
 global $argc;
@@ -35,6 +34,17 @@ class RunParameters
     public bool $dryRun = false;
     public bool $printVersion = false;
     public string $configFile = '';
+}
+
+class BackupFileInfo
+{
+    public function __construct(
+        public readonly string $path,
+        public readonly string $name,
+        public readonly int $modifiedAt,
+        public readonly int $size
+    ) {
+    }
 }
 
 class BackupItemConfig
@@ -751,29 +761,126 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
     return true;
 }
 
+/**
+ * @return BackupFileInfo[]
+ */
+function getBackupFiles(string $backupDirectory, string $filePrefix): array
+{
+    $directoryPath = rtrim($backupDirectory, DIRECTORY_SEPARATOR);
+    if ($directoryPath === '') {
+        $directoryPath = DIRECTORY_SEPARATOR;
+    }
+    if (is_link($directoryPath) || !is_dir($backupDirectory)) {
+        throw new RuntimeException("Backup directory '$backupDirectory' does not exist, is a symbolic link, or is not a directory");
+    }
+
+    $files = [];
+    $directoryIterator = new RecursiveDirectoryIterator(
+        $backupDirectory,
+        FilesystemIterator::SKIP_DOTS | FilesystemIterator::CURRENT_AS_FILEINFO
+    );
+    $iterator = new RecursiveIteratorIterator($directoryIterator);
+    foreach ($iterator as $file) {
+        if ($file->isLink() || !$file->isFile() || !str_starts_with($file->getFilename(), $filePrefix)) {
+            continue;
+        }
+
+        $path = $file->getPathname();
+        $modifiedAt = @filemtime($path);
+        if ($modifiedAt === false) {
+            throw new RuntimeException("Could not read modification time for backup file '$path'");
+        }
+        $size = @filesize($path);
+        if ($size === false) {
+            throw new RuntimeException("Could not read size for backup file '$path'");
+        }
+        $files[] = new BackupFileInfo($path, $file->getFilename(), $modifiedAt, $size);
+    }
+
+    return $files;
+}
+
+/**
+ * @param BackupFileInfo[] $files
+ * @return int[]
+ */
+function getBackupDeletionIndices(array $files, int $daysToKeep, ?int $currentTime = null): array
+{
+    if ($daysToKeep === -1) {
+        return [];
+    }
+    if ($daysToKeep < 0) {
+        throw new InvalidArgumentException('daysToKeep must be -1 or a non-negative integer');
+    }
+
+    $currentTime ??= time();
+    $deletionIndices = [];
+    foreach ($files as $index => $file) {
+        if ($currentTime >= $file->modifiedAt && intdiv($currentTime - $file->modifiedAt, 86400) > $daysToKeep) {
+            $deletionIndices[] = $index;
+        }
+    }
+
+    return $deletionIndices;
+}
+
+/**
+ * @param BackupFileInfo[] $files
+ * @param int[] $indices
+ */
+function deleteBackupFiles(array $files, array $indices, RunParameters $params): bool
+{
+    foreach ($indices as $index) {
+        if (!array_key_exists($index, $files)) {
+            printError(true, "Invalid backup file index '$index'");
+            return false;
+        }
+    }
+
+    foreach (array_unique($indices) as $index) {
+        $file = $files[$index];
+        if ($params->dryRun) {
+            print('[' . $file->path . ']');
+            continue;
+        }
+
+        if (is_link($file->path) || !is_file($file->path) || !@unlink($file->path)) {
+            printError(true, "Could not delete backup file '{$file->path}'");
+            return false;
+        }
+    }
+
+    return true;
+}
+
 function cleanUpBackups(string $backupDirectory, string $filePrefix, int $daysToKeep, RunParameters $params): bool
 {
-    $find = DefaultFind;
+    if ($daysToKeep === -1) {
+        return true;
+    }
+
     $cleaningStart = microtime(true);
     if (!$params->silent) {
         printf("  Cleaning up backup directories, keeping last %d days...", $daysToKeep);
     }
-    $findPath = str_starts_with($backupDirectory, '/') ? $backupDirectory : './' . $backupDirectory;
-    $escapedPrefix = strtr($filePrefix, ['\\' => '\\\\', '*' => '\\*', '?' => '\\?', '[' => '\\[']);
-    $pattern = $escapedPrefix . '*';
-    $command = sprintf(
-        '%s %s -name %s -mtime +%d -delete',
-        escapeshellarg($find),
-        escapeshellarg($findPath),
-        escapeshellarg($pattern),
-        $daysToKeep
-    );
-    if (!runCommand($command, $params->silent, $params->dryRun)) {
+
+    try {
+        $files = getBackupFiles($backupDirectory, $filePrefix);
+        $indices = getBackupDeletionIndices($files, $daysToKeep);
+        if (!deleteBackupFiles($files, $indices, $params)) {
+            if (!$params->silent) {
+                print("\n");
+            }
+            return false;
+        }
+    } catch (Throwable $exception) {
+        printError(true, $exception->getMessage());
         if (!$params->silent) {
             print("\n");
         }
         return false;
     }
+
     if (!$params->silent) {
         printf("done in %s\n", getNiceDurationString(microtime(true) - $cleaningStart));
     }

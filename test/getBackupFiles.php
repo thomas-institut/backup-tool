@@ -1,0 +1,96 @@
+<?php
+
+declare(strict_types=1);
+
+use PHPUnit\Framework\TestCase;
+
+final class getBackupFiles extends TestCase
+{
+    public function testRecursivelyCollectsMatchingRegularFilesAndMetadata(): void
+    {
+        $backupDirectory = sys_get_temp_dir() . '/backup-tool-files-' . bin2hex(random_bytes(5));
+        $nestedDirectory = $backupDirectory . '/nested';
+        mkdir($nestedDirectory, 0777, true);
+
+        $matchingPath = $backupDirectory . '/backup[1]-old.sql.gz';
+        $nestedMatchingPath = $nestedDirectory . '/backup[1]-nested.sql';
+        $nonMatchingPath = $backupDirectory . '/backup1-old.sql.gz';
+        $linkPath = $backupDirectory . '/backup[1]-link.sql';
+        $linkDirectoryPath = $backupDirectory . '/backup[1]-linked-directory';
+        file_put_contents($matchingPath, 'old backup');
+        file_put_contents($nestedMatchingPath, 'nested backup');
+        file_put_contents($nonMatchingPath, 'other backup');
+        file_put_contents($backupDirectory . '/link-target.sql', 'target');
+        mkdir($backupDirectory . '/directory-target');
+        touch($matchingPath, 1_700_000_000);
+        symlink($backupDirectory . '/link-target.sql', $linkPath);
+        symlink($backupDirectory . '/directory-target', $linkDirectoryPath);
+
+        try {
+            $files = getBackupFiles($backupDirectory, 'backup[1]');
+            $names = array_map(static fn (BackupFileInfo $file): string => $file->name, $files);
+            sort($names);
+
+            $this->assertSame(['backup[1]-nested.sql', 'backup[1]-old.sql.gz'], $names);
+            $matchingFile = null;
+            foreach ($files as $file) {
+                if ($file->path === $matchingPath) {
+                    $matchingFile = $file;
+                    break;
+                }
+            }
+            $this->assertInstanceOf(BackupFileInfo::class, $matchingFile);
+            $this->assertSame($matchingPath, $matchingFile->path);
+            $this->assertSame('backup[1]-old.sql.gz', $matchingFile->name);
+            $this->assertSame(1_700_000_000, $matchingFile->modifiedAt);
+            $this->assertSame(strlen('old backup'), $matchingFile->size);
+        } finally {
+            foreach ([$matchingPath, $nestedMatchingPath, $nonMatchingPath, $linkPath, $linkDirectoryPath, $backupDirectory . '/link-target.sql'] as $path) {
+                if (is_file($path) || is_link($path)) {
+                    unlink($path);
+                }
+            }
+            rmdir($backupDirectory . '/directory-target');
+            rmdir($nestedDirectory);
+            rmdir($backupDirectory);
+        }
+    }
+
+    public function testReturnsAnEmptyListAndRejectsAnInvalidDirectory(): void
+    {
+        $backupDirectory = sys_get_temp_dir() . '/backup-tool-empty-' . bin2hex(random_bytes(5));
+        mkdir($backupDirectory);
+
+        try {
+            $this->assertSame([], getBackupFiles($backupDirectory, 'backup'));
+        } finally {
+            rmdir($backupDirectory);
+        }
+
+        $this->expectException(RuntimeException::class);
+        getBackupFiles($backupDirectory . '/missing', 'backup');
+    }
+
+    public function testRejectsASymbolicLinkAsTheTraversalRoot(): void
+    {
+        $targetDirectory = sys_get_temp_dir() . '/backup-tool-link-target-' . bin2hex(random_bytes(5));
+        $linkedDirectory = sys_get_temp_dir() . '/backup-tool-linked-root-' . bin2hex(random_bytes(5));
+        mkdir($targetDirectory);
+        $targetPath = $targetDirectory . '/backup-old.sql';
+        file_put_contents($targetPath, 'old backup');
+        symlink($targetDirectory, $linkedDirectory);
+
+        try {
+            $this->expectException(RuntimeException::class);
+            getBackupFiles($linkedDirectory . '/', 'backup');
+        } finally {
+            if (is_link($linkedDirectory)) {
+                unlink($linkedDirectory);
+            }
+            if (file_exists($targetPath)) {
+                unlink($targetPath);
+            }
+            rmdir($targetDirectory);
+        }
+    }
+}

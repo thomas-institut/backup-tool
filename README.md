@@ -6,7 +6,7 @@
 
 - PHP 8.3 or later with the YAML (`ext-yaml`) and POSIX (`ext-posix`) extensions.
 - Root privileges: the tool will not run as a non-root user.
-- Bash at `/bin/bash`, and the system utilities `mysqldump`, `tar`, `gzip`, and `find`. Their default paths are `/usr/bin/mysqldump`, `/usr/bin/tar`, `/usr/bin/gzip`, and `/usr/bin/find`; `mysqldump`, `tar`, and `gzip` can be overridden in the configuration. Docker is needed when a database entry specifies a container.
+- Bash at `/bin/bash`, and the system utilities `mysqldump`, `tar`, and `gzip`. Their default paths are `/usr/bin/mysqldump`, `/usr/bin/tar`, and `/usr/bin/gzip`; these can be overridden in the configuration. Docker is needed when a database entry specifies a container.
 - An existing directory for each configured backup destination. The tool does not create these directories.
 
 ## Usage
@@ -31,7 +31,7 @@ sudo ./backup-tool --dry-run /etc/backup-tool.yml
 
 Each backup name includes the run start time in `YYYY-MM-DD-HHMMSS` form. MySQL backups are named `<name>-<timestamp>.sql.gz` when compressed and `<name>-<timestamp>.sql` otherwise. File archives use the name `<name>-<timestamp>.tar.gz`.
 
-When an item's `daysToKeep` is not `-1`, the tool recursively deletes files in that item's backup directory whose names begin with its `name` and that are older than the configured number of days. Cleanup matches by name prefix, not by archive extension.
+When an item's `daysToKeep` is not `-1`, the tool recursively checks regular files in that item's backup directory and deletes matching files whose names begin with its `name` and whose modification times are more than the configured number of complete 24-hour periods old. Cleanup matches by literal name prefix, not by archive extension; it does not follow or delete symbolic links and does not remove directories. `--dry-run` lists the paths that cleanup would delete without removing them.
 
 ## Configuration
 
