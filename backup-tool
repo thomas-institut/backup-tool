@@ -1083,7 +1083,8 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
     if ($tarPath === '') {
         $tarPath = '.';
     }
-    $archivePath = $backupPath . '/' . $itemConfig->name . '-' . $date . '.tar.gz';
+    $archiveExtension = $itemConfig->compress ? '.tar.gz' : '.tar';
+    $archivePath = $backupPath . '/' . $itemConfig->name . '-' . $date . $archiveExtension;
     if ($itemConfig->compress) {
         $cmd = sprintf(
                 'cd / && %s -cf - -- %s | %s -n -c >%s',

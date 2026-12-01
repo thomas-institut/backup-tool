@@ -115,7 +115,7 @@ final class processFilesItem extends TestCase
                     $result = processFilesItem($config, '2026-12-01-100200', $params);
                     $output = ob_get_clean();
 
-                    $archivePath = realpath($backupDirectory) . '/files-2026-12-01-100200.tar.gz';
+                    $archivePath = realpath($backupDirectory) . '/files-2026-12-01-100200' . ($compress ? '.tar.gz' : '.tar');
                     if ($compress) {
                         $expectedCommand = sprintf(
                             'cd / && %s -cf - -- %s | %s -n -c >%s 2>/dev/null',
@@ -229,7 +229,7 @@ final class processFilesItem extends TestCase
         file_put_contents($recentBackup, 'recent backup');
         touch($oldBackup, time() - 200);
         touch($recentBackup, time() - 100);
-        $newBackup = $backupDirectory . '/files-2026-12-01-100200.tar.gz';
+        $newBackup = $backupDirectory . '/files-2026-12-01-100200.tar';
 
         try {
             $config = new FilesItemConfig();
@@ -247,6 +247,7 @@ final class processFilesItem extends TestCase
             $this->assertFileDoesNotExist($oldBackup);
             $this->assertFileExists($recentBackup);
             $this->assertFileExists($newBackup);
+            $this->assertFileDoesNotExist($backupDirectory . '/files-2026-12-01-100200.tar.gz');
         } finally {
             $directoryIterator = new RecursiveIteratorIterator(
                 new RecursiveDirectoryIterator($testDirectory, FilesystemIterator::SKIP_DOTS),
