@@ -88,21 +88,15 @@ class BackupItemConfig
      */
     public int $numberOfFilesToKeep = -1;
 
-    public bool $numberOfFilesToKeepSet = false;
-
     /**
      * If true, delete newer backups when their content matches the next older backup.
      */
     public bool $keepChangedFilesOnly = false;
 
-    public bool $keepChangedFilesOnlySet = false;
-
     /**
      * Directory used to store calculated backup hashes.
      */
     public string $hashCachePath = '/tmp';
-
-    public bool $hashCachePathSet = false;
 
     /**
      * If true, backups will be compressed with gzip.
@@ -298,123 +292,93 @@ function getConfig(string $configFileContents): array
         $config->title = 'Backup Tool';
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, 'No title given, using default');
     }
-    // 1. get defaults
+    $defaultsValues = [];
+    $mysqlDefaultsValues = [];
+    $filesDefaultsValues = [];
     if (isset($userConfig['defaults']) && is_array($userConfig['defaults'])) {
-        [$defaults, $itemConfigCheckMessages] = getBackupItemConfigFromArray($userConfig['defaults']);
+        $defaultConfig = $userConfig['defaults'];
+        [$defaultsValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($defaultConfig);
         $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
-        if (isset($userConfig['defaults']['mysql']) && is_array($userConfig['defaults']['mysql'])) {
-            [$mySqlDefaults, $itemConfigCheckMessages] = getMysqlItemConfigFromArray($userConfig['defaults']['mysql']);
+        if (isset($defaultConfig['mysql']) && is_array($defaultConfig['mysql'])) {
+            [$mysqlDefaultsValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($defaultConfig['mysql'], 'mysql');
             $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
-        } else {
-            $mySqlDefaults = new MysqlItemConfig();
         }
-        if (isset($userConfig['defaults']['files']) && is_array($userConfig['defaults']['files'])) {
-            [$filesDefaults, $itemConfigCheckMessages] = getFilesItemConfigFromArray($userConfig['defaults']['files']);
+        if (isset($defaultConfig['files']) && is_array($defaultConfig['files'])) {
+            [$filesDefaultsValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($defaultConfig['files'], 'files');
             $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
-        } else {
-            $filesDefaults = new FilesItemConfig();
         }
-    } else {
-        $defaults = new BackupItemConfig();
-        $mySqlDefaults = new MysqlItemConfig();
-        $filesDefaults = new FilesItemConfig();
     }
 
-    // 2. check defaults and generate clean defaults for mysql and files
-    $defaults->compress ??= true;
-    $defaults->gzip ??= DefaultGzip;
-
-    if ($defaults->name !== null) {
+    if (($defaultsValues['name'] ?? null) !== null) {
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default name, name should be given for each specific backup item");
-        $defaults->name = '';
     }
-    if ($filesDefaults->name !== null) {
+    if (($filesDefaultsValues['name'] ?? null) !== null) {
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default name for files, name should be given for each specific backup item");
-        $filesDefaults->name = '';
     }
-    if ($mySqlDefaults->name !== null) {
+    if (($mysqlDefaultsValues['name'] ?? null) !== null) {
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default name for mysql, name should be given for each specific backup item");
-        $mySqlDefaults->name = '';
     }
-
-    $filesDefaults->daysToKeep = $filesDefaults->daysToKeep !== -1 ? $filesDefaults->daysToKeep : $defaults->daysToKeep;
-    if (!$filesDefaults->numberOfFilesToKeepSet) {
-        $filesDefaults->numberOfFilesToKeep = $defaults->numberOfFilesToKeep;
-    }
-    if (!$filesDefaults->keepChangedFilesOnlySet) {
-        $filesDefaults->keepChangedFilesOnly = $defaults->keepChangedFilesOnly;
-    }
-    if (!$filesDefaults->hashCachePathSet) {
-        $filesDefaults->hashCachePath = $defaults->hashCachePath;
-    }
-    $filesDefaults->backupsPath ??= $defaults->backupsPath;
-    $filesDefaults->tar ??= DefaultTar;
-    $filesDefaults->gzip ??= $defaults->gzip;
-    $filesDefaults->compress ??= $defaults->compress;
-    if ($filesDefaults->path !== null) {
+    if (($filesDefaultsValues['path'] ?? null) !== null) {
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default path for files, path should be given for each specific backup item");
     }
-
-    $mySqlDefaults->daysToKeep = $mySqlDefaults->daysToKeep !== -1 ? $mySqlDefaults->daysToKeep : $defaults->daysToKeep;
-    if (!$mySqlDefaults->numberOfFilesToKeepSet) {
-        $mySqlDefaults->numberOfFilesToKeep = $defaults->numberOfFilesToKeep;
-    }
-    if (!$mySqlDefaults->keepChangedFilesOnlySet) {
-        $mySqlDefaults->keepChangedFilesOnly = $defaults->keepChangedFilesOnly;
-    }
-    if (!$mySqlDefaults->hashCachePathSet) {
-        $mySqlDefaults->hashCachePath = $defaults->hashCachePath;
-    }
-    $mySqlDefaults->backupsPath ??= $defaults->backupsPath;
-    $mySqlDefaults->mysqldump ??= DefaultMySqlDump;
-    $mySqlDefaults->gzip ??= DefaultGzip;
-    $mySqlDefaults->compress ??= $defaults->compress;
-    if ($mySqlDefaults->dbName !== null) {
+    if (($mysqlDefaultsValues['dbName'] ?? null) !== null) {
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Warning, "Ignoring default dbName for mysql, dbName should be given for each specific backup item");
     }
 
-    // 2. build individual items config
+    $commonSettingKeys = [
+            'backupsPath', 'daysToKeep', 'numberOfFilesToKeep', 'keepChangedFilesOnly', 'hashCachePath', 'compress', 'gzip',
+    ];
+    $commonSettings = array_flip($commonSettingKeys);
+    $commonDefaults = array_replace([
+            'daysToKeep' => -1,
+            'numberOfFilesToKeep' => -1,
+            'keepChangedFilesOnly' => false,
+            'hashCachePath' => '/tmp',
+            'compress' => true,
+            'gzip' => DefaultGzip,
+    ], array_intersect_key($defaultsValues, $commonSettings));
+    $mysqlDefaults = array_replace(
+            $commonDefaults,
+            ['mysqldump' => DefaultMySqlDump],
+            array_intersect_key($mysqlDefaultsValues, $commonSettings + array_flip(['mysqldump', 'container', 'dbUser', 'dbPassword']))
+    );
+    $filesDefaults = array_replace(
+            $commonDefaults,
+            ['tar' => DefaultTar],
+            array_intersect_key($filesDefaultsValues, $commonSettings + array_flip(['tar']))
+    );
+
+    // Build each item by overlaying its settings on the resolved type defaults.
     if (isset($userConfig['mysql'])) {
         if (!is_array($userConfig['mysql'])) {
             $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql config section should be an array, " . gettype($userConfig['mysql']) . " given");
         } else {
             foreach ($userConfig['mysql'] as $name => $mySqlConfig) {
-                if ($mySqlConfig === null) {
-                    $mysqlItemConfig = new MysqlItemConfig();
-                    $itemConfigCheckMessages = [];
-                } else {
-                    if (!is_array($mySqlConfig)) {
-                        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql item '$name' config should be an array, " . gettype($mySqlConfig) . " given");
-                        continue;
-                    }
-                    [$mysqlItemConfig, $itemConfigCheckMessages] = getMysqlItemConfigFromArray($mySqlConfig);
+                $mySqlConfig ??= [];
+                if (!is_array($mySqlConfig)) {
+                    $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql item '$name' config should be an array, " . gettype($mySqlConfig) . " given");
+                    continue;
                 }
+                [$itemValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($mySqlConfig, 'mysql');
                 $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
-                if ($mysqlItemConfig->name === null) {
+                $itemName = $itemValues['name'] ?? null;
+                if ($itemName === null) {
                     if (!is_string($name)) {
                         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'name' should be a string");
                     } else {
-                        $mysqlItemConfig->name = $name;
-                        $configCheckMessages = array_merge($configCheckMessages, validateBackupItemConfig($mysqlItemConfig, true));
+                        $itemName = $name;
+                        $nameConfig = new BackupItemConfig();
+                        $nameConfig->name = $itemName;
+                        $configCheckMessages = array_merge($configCheckMessages, validateBackupItemConfig($nameConfig, true));
                     }
                 }
-                $mysqlItemConfig->backupsPath ??= $mySqlDefaults->backupsPath;
-                $mysqlItemConfig->daysToKeep = $mysqlItemConfig->daysToKeep !== -1 ? $mysqlItemConfig->daysToKeep : $mySqlDefaults->daysToKeep;
-                if (!$mysqlItemConfig->numberOfFilesToKeepSet) {
-                    $mysqlItemConfig->numberOfFilesToKeep = $mySqlDefaults->numberOfFilesToKeep;
-                }
-                if (!$mysqlItemConfig->keepChangedFilesOnlySet) {
-                    $mysqlItemConfig->keepChangedFilesOnly = $mySqlDefaults->keepChangedFilesOnly;
-                }
-                if (!$mysqlItemConfig->hashCachePathSet) {
-                    $mysqlItemConfig->hashCachePath = $mySqlDefaults->hashCachePath;
-                }
-                $mysqlItemConfig->mysqldump ??= $mySqlDefaults->mysqldump;
-                $mysqlItemConfig->gzip ??= $mySqlDefaults->gzip;
-                $mysqlItemConfig->compress ??= $mySqlDefaults->compress;
-                $mysqlItemConfig->dbName ??= $mysqlItemConfig->name;
-                $mysqlItemConfig->dbUser ??= $mySqlDefaults->dbUser;
-                $mysqlItemConfig->dbPassword ??= $mySqlDefaults->dbPassword;
+                $mysqlItemKeys = $commonSettings + array_flip(['mysqldump', 'container', 'dbUser', 'dbPassword']);
+                $resolvedValues = array_replace(
+                        $mysqlDefaults,
+                        array_intersect_key($itemValues, $mysqlItemKeys),
+                        ['name' => $itemName, 'dbName' => $itemValues['dbName'] ?? $itemName]
+                );
+                [$mysqlItemConfig] = getMysqlItemConfigFromArray($resolvedValues);
                 $config->mySqlItems[] = $mysqlItemConfig;
             }
         }
@@ -426,42 +390,32 @@ function getConfig(string $configFileContents): array
         } else {
             foreach ($userConfig['files'] as $name => $filesConfig) {
                 if (is_string($filesConfig)) {
-                    $filesItemConfig = new FilesItemConfig();
-                    $filesItemConfig->path = $filesConfig;
-                    $itemConfigCheckMessages = [];
-                    if (str_contains($filesConfig, "\0")) {
-                        $itemConfigCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'path' must not contain NUL");
-                    }
-                } else {
-                    if (!is_array($filesConfig)) {
-                        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files item '$name' config should be an array");
-                        continue;
-                    }
-                    [$filesItemConfig, $itemConfigCheckMessages] = getFilesItemConfigFromArray($filesConfig);
+                    $filesConfig = ['path' => $filesConfig];
                 }
+                if (!is_array($filesConfig)) {
+                    $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files item '$name' config should be an array");
+                    continue;
+                }
+                [$itemValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($filesConfig, 'files');
                 $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
-                if ($filesItemConfig->name === null) {
+                $itemName = $itemValues['name'] ?? null;
+                if ($itemName === null) {
                     if (!is_string($name)) {
                         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'name' should be a string");
                     } else {
-                        $filesItemConfig->name = $name;
-                        $configCheckMessages = array_merge($configCheckMessages, validateBackupItemConfig($filesItemConfig, true));
+                        $itemName = $name;
+                        $nameConfig = new BackupItemConfig();
+                        $nameConfig->name = $itemName;
+                        $configCheckMessages = array_merge($configCheckMessages, validateBackupItemConfig($nameConfig, true));
                     }
                 }
-                $filesItemConfig->backupsPath ??= $filesDefaults->backupsPath;
-                $filesItemConfig->daysToKeep = $filesItemConfig->daysToKeep !== -1 ? $filesItemConfig->daysToKeep : $filesDefaults->daysToKeep;
-                if (!$filesItemConfig->numberOfFilesToKeepSet) {
-                    $filesItemConfig->numberOfFilesToKeep = $filesDefaults->numberOfFilesToKeep;
-                }
-                if (!$filesItemConfig->keepChangedFilesOnlySet) {
-                    $filesItemConfig->keepChangedFilesOnly = $filesDefaults->keepChangedFilesOnly;
-                }
-                if (!$filesItemConfig->hashCachePathSet) {
-                    $filesItemConfig->hashCachePath = $filesDefaults->hashCachePath;
-                }
-                $filesItemConfig->tar ??= $filesDefaults->tar;
-                $filesItemConfig->gzip ??= $filesDefaults->gzip;
-                $filesItemConfig->compress ??= $filesDefaults->compress;
+                $filesItemKeys = $commonSettings + array_flip(['tar']);
+                $resolvedValues = array_replace(
+                        $filesDefaults,
+                        array_intersect_key($itemValues, $filesItemKeys),
+                        ['name' => $itemName, 'path' => $itemValues['path'] ?? null]
+                );
+                [$filesItemConfig] = getFilesItemConfigFromArray($resolvedValues);
                 $config->filesItems[] = $filesItemConfig;
             }
         }
@@ -472,11 +426,13 @@ function getConfig(string $configFileContents): array
 
 /**
  * @param array<string, mixed> $itemConfig
- * @return array{0:BackupItemConfig, 1:ConfigCheckMessage[]}
+ * @param 'backup'|'mysql'|'files' $itemType
+ * @return array{0:array<string, mixed>, 1:ConfigCheckMessage[]}
  */
-function getBackupItemConfigFromArray(array $itemConfig): array
+function getItemConfigValuesFromArray(array $itemConfig, string $itemType = 'backup'): array
 {
     $backupItemConfig = new BackupItemConfig();
+    $values = [];
     /** @var ConfigCheckMessage[] $configCheckMessages */
     $configCheckMessages = [];
 
@@ -485,9 +441,13 @@ function getBackupItemConfigFromArray(array $itemConfig): array
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'name' should be a string");
     } else {
         $backupItemConfig->name = $name;
+        if ($name !== null) {
+            $values['name'] = $name;
+        }
     }
     if ($backupItemConfig->name === '') {
         $backupItemConfig->name = null;
+        unset($values['name']);
     }
 
     $backupsPath = $itemConfig['backupsPath'] ?? null;
@@ -495,9 +455,13 @@ function getBackupItemConfigFromArray(array $itemConfig): array
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'backupsPath' should be a string");
     } else {
         $backupItemConfig->backupsPath = $backupsPath;
+        if ($backupsPath !== null) {
+            $values['backupsPath'] = $backupsPath;
+        }
     }
     if ($backupItemConfig->backupsPath === '') {
         $backupItemConfig->backupsPath = null;
+        unset($values['backupsPath']);
     }
 
     $daysToKeep = $itemConfig['daysToKeep'] ?? -1;
@@ -505,6 +469,9 @@ function getBackupItemConfigFromArray(array $itemConfig): array
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'daysToKeep' should be an integer");
     } else {
         $backupItemConfig->daysToKeep = $daysToKeep;
+        if (array_key_exists('daysToKeep', $itemConfig)) {
+            $values['daysToKeep'] = $daysToKeep;
+        }
     }
 
     $numberOfFilesToKeep = $itemConfig['numberOfFilesToKeep'] ?? -1;
@@ -512,7 +479,9 @@ function getBackupItemConfigFromArray(array $itemConfig): array
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'numberOfFilesToKeep' should be an integer");
     } else {
         $backupItemConfig->numberOfFilesToKeep = $numberOfFilesToKeep;
-        $backupItemConfig->numberOfFilesToKeepSet = array_key_exists('numberOfFilesToKeep', $itemConfig);
+        if (array_key_exists('numberOfFilesToKeep', $itemConfig)) {
+            $values['numberOfFilesToKeep'] = $numberOfFilesToKeep;
+        }
     }
 
     $keepChangedFilesOnly = $itemConfig['keepChangedFilesOnly'] ?? false;
@@ -520,7 +489,9 @@ function getBackupItemConfigFromArray(array $itemConfig): array
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'keepChangedFilesOnly' should be a boolean");
     } else {
         $backupItemConfig->keepChangedFilesOnly = $keepChangedFilesOnly;
-        $backupItemConfig->keepChangedFilesOnlySet = array_key_exists('keepChangedFilesOnly', $itemConfig);
+        if (array_key_exists('keepChangedFilesOnly', $itemConfig)) {
+            $values['keepChangedFilesOnly'] = $keepChangedFilesOnly;
+        }
     }
 
     $hashCachePath = $itemConfig['hashCachePath'] ?? '/tmp';
@@ -528,7 +499,9 @@ function getBackupItemConfigFromArray(array $itemConfig): array
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'hashCachePath' should be a string");
     } else {
         $backupItemConfig->hashCachePath = $hashCachePath;
-        $backupItemConfig->hashCachePathSet = array_key_exists('hashCachePath', $itemConfig);
+        if (array_key_exists('hashCachePath', $itemConfig)) {
+            $values['hashCachePath'] = $hashCachePath;
+        }
     }
 
     $compress = $itemConfig['compress'] ?? null;
@@ -536,6 +509,9 @@ function getBackupItemConfigFromArray(array $itemConfig): array
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'compress' should be a boolean");
     } else {
         $backupItemConfig->compress = $compress;
+        if (array_key_exists('compress', $itemConfig) && $compress !== null) {
+            $values['compress'] = $compress;
+        }
     }
 
     $gzip = $itemConfig['gzip'] ?? null;
@@ -543,11 +519,84 @@ function getBackupItemConfigFromArray(array $itemConfig): array
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'gzip' should be a string");
     } else {
         $backupItemConfig->gzip = $gzip;
+        if ($gzip !== null) {
+            $values['gzip'] = $gzip;
+        }
     }
     if ($backupItemConfig->gzip === '') {
         $backupItemConfig->gzip = null;
+        unset($values['gzip']);
     }
     $configCheckMessages = array_merge($configCheckMessages, validateBackupItemConfig($backupItemConfig));
+
+    if ($itemType === 'mysql') {
+        foreach (['mysqldump', 'container', 'dbName', 'dbUser', 'dbPassword'] as $setting) {
+            $value = $itemConfig[$setting] ?? null;
+            if ($value !== null && !is_string($value)) {
+                $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'$setting' should be a string");
+                continue;
+            }
+            if ($value === '') {
+                $value = null;
+            }
+            if ($value !== null) {
+                $values[$setting] = $value;
+            }
+        }
+        foreach (['mysqldump', 'dbName', 'dbUser', 'dbPassword'] as $setting) {
+            $value = $values[$setting] ?? null;
+            if (is_string($value) && str_contains($value, "\0")) {
+                $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'$setting' must not contain NUL");
+            }
+        }
+        $container = $values['container'] ?? null;
+        if (is_string($container) && preg_match('/\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/', $container) !== 1) {
+            $configCheckMessages[] = new ConfigCheckMessage(
+                    ConfigCheckMessageType::Error,
+                    "'container' must be a valid Docker container identifier"
+            );
+        }
+    } elseif ($itemType === 'files') {
+        foreach (['tar', 'path'] as $setting) {
+            $value = $itemConfig[$setting] ?? null;
+            if ($value !== null && !is_string($value)) {
+                $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'$setting' should be a string");
+                continue;
+            }
+            if ($value === '') {
+                $value = null;
+            }
+            if ($value !== null) {
+                $values[$setting] = $value;
+            }
+        }
+        foreach (['tar', 'path'] as $setting) {
+            $value = $values[$setting] ?? null;
+            if (is_string($value) && str_contains($value, "\0")) {
+                $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'$setting' must not contain NUL");
+            }
+        }
+    }
+
+    return [$values, $configCheckMessages];
+}
+
+/**
+ * @param array<string, mixed> $itemConfig
+ * @return array{0:BackupItemConfig, 1:ConfigCheckMessage[]}
+ */
+function getBackupItemConfigFromArray(array $itemConfig): array
+{
+    [$values, $configCheckMessages] = getItemConfigValuesFromArray($itemConfig);
+    $backupItemConfig = new BackupItemConfig();
+    $backupItemConfig->name = isset($values['name']) && is_string($values['name']) ? $values['name'] : null;
+    $backupItemConfig->backupsPath = isset($values['backupsPath']) && is_string($values['backupsPath']) ? $values['backupsPath'] : null;
+    $backupItemConfig->daysToKeep = isset($values['daysToKeep']) && is_int($values['daysToKeep']) ? $values['daysToKeep'] : -1;
+    $backupItemConfig->numberOfFilesToKeep = isset($values['numberOfFilesToKeep']) && is_int($values['numberOfFilesToKeep']) ? $values['numberOfFilesToKeep'] : -1;
+    $backupItemConfig->keepChangedFilesOnly = isset($values['keepChangedFilesOnly']) && is_bool($values['keepChangedFilesOnly']) && $values['keepChangedFilesOnly'];
+    $backupItemConfig->hashCachePath = isset($values['hashCachePath']) && is_string($values['hashCachePath']) ? $values['hashCachePath'] : '/tmp';
+    $backupItemConfig->compress = isset($values['compress']) && is_bool($values['compress']) ? $values['compress'] : null;
+    $backupItemConfig->gzip = isset($values['gzip']) && is_string($values['gzip']) ? $values['gzip'] : null;
     return [$backupItemConfig, $configCheckMessages];
 }
 
@@ -607,88 +656,23 @@ function validateBackupItemConfig(BackupItemConfig $itemConfig, bool $nameOnly =
  */
 function getMysqlItemConfigFromArray(array $itemConfig): array
 {
+    [$values, $configCheckMessages] = getItemConfigValuesFromArray($itemConfig, 'mysql');
     $mysqlItemConfig = new MysqlItemConfig();
-
-    // get backup item config from array
-    [$backupItemConfig, $configCheckMessages] = getBackupItemConfigFromArray($itemConfig);
-    $mysqlItemConfig->name = $backupItemConfig->name;
-    $mysqlItemConfig->backupsPath = $backupItemConfig->backupsPath;
-    $mysqlItemConfig->daysToKeep = $backupItemConfig->daysToKeep;
-    $mysqlItemConfig->numberOfFilesToKeep = $backupItemConfig->numberOfFilesToKeep;
-    $mysqlItemConfig->numberOfFilesToKeepSet = $backupItemConfig->numberOfFilesToKeepSet;
-    $mysqlItemConfig->keepChangedFilesOnly = $backupItemConfig->keepChangedFilesOnly;
-    $mysqlItemConfig->keepChangedFilesOnlySet = $backupItemConfig->keepChangedFilesOnlySet;
-    $mysqlItemConfig->hashCachePath = $backupItemConfig->hashCachePath;
-    $mysqlItemConfig->hashCachePathSet = $backupItemConfig->hashCachePathSet;
-    $mysqlItemConfig->compress = $backupItemConfig->compress;
-    $mysqlItemConfig->gzip = $backupItemConfig->gzip;
-
-    // now for the specific mysql config
-    $mysqldump = $itemConfig['mysqldump'] ?? null;
-    if ($mysqldump !== null && !is_string($mysqldump)) {
-        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'mysqldump' should be a string");
-    } else {
-        $mysqlItemConfig->mysqldump = $mysqldump;
-    }
-    if ($mysqlItemConfig->mysqldump === '') {
-        $mysqlItemConfig->mysqldump = null;
-    }
-
-    $container = $itemConfig['container'] ?? null;
-    if ($container !== null && !is_string($container)) {
-        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'container' should be a string");
-    } else {
-        $mysqlItemConfig->container = $container;
-    }
-    if ($mysqlItemConfig->container === '') {
-        $mysqlItemConfig->container = null;
-    }
-
-    $dbName = $itemConfig['dbName'] ?? null;
-    if ($dbName !== null && !is_string($dbName)) {
-        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'dbName' should be a string");
-    } else {
-        $mysqlItemConfig->dbName = $dbName;
-    }
-    if ($mysqlItemConfig->dbName === '') {
-        $mysqlItemConfig->dbName = null;
-    }
-
-    $dbUser = $itemConfig['dbUser'] ?? null;
-    if ($dbUser !== null && !is_string($dbUser)) {
-        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'dbUser' should be a string");
-    } else {
-        $mysqlItemConfig->dbUser = $dbUser;
-    }
-    if ($mysqlItemConfig->dbUser === '') {
-        $mysqlItemConfig->dbUser = null;
-    }
-
-    $dbPassword = $itemConfig['dbPassword'] ?? null;
-    if ($dbPassword !== null && !is_string($dbPassword)) {
-        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'dbPassword' should be a string");
-    } else {
-        $mysqlItemConfig->dbPassword = $dbPassword;
-    }
-    if ($mysqlItemConfig->dbPassword === '') {
-        $mysqlItemConfig->dbPassword = null;
-    }
-    foreach ([
-                     'mysqldump' => $mysqlItemConfig->mysqldump,
-                     'dbName' => $mysqlItemConfig->dbName,
-                     'dbUser' => $mysqlItemConfig->dbUser,
-                     'dbPassword' => $mysqlItemConfig->dbPassword,
-             ] as $setting => $value) {
-        if ($value !== null && str_contains($value, "\0")) {
-            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'$setting' must not contain NUL");
-        }
-    }
-    if ($mysqlItemConfig->container !== null && preg_match('/\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/', $mysqlItemConfig->container) !== 1) {
-        $configCheckMessages[] = new ConfigCheckMessage(
-                ConfigCheckMessageType::Error,
-                "'container' must be a valid Docker container identifier"
-        );
-    }
+    $mysqlItemConfig->name = isset($values['name']) && is_string($values['name']) ? $values['name'] : null;
+    $mysqlItemConfig->backupsPath = isset($values['backupsPath']) && is_string($values['backupsPath']) ? $values['backupsPath'] : null;
+    $mysqlItemConfig->daysToKeep = isset($values['daysToKeep']) && is_int($values['daysToKeep']) ? $values['daysToKeep'] : -1;
+    $mysqlItemConfig->numberOfFilesToKeep = isset($values['numberOfFilesToKeep']) && is_int($values['numberOfFilesToKeep'])
+            ? $values['numberOfFilesToKeep']
+            : -1;
+    $mysqlItemConfig->keepChangedFilesOnly = isset($values['keepChangedFilesOnly']) && is_bool($values['keepChangedFilesOnly']) && $values['keepChangedFilesOnly'];
+    $mysqlItemConfig->hashCachePath = isset($values['hashCachePath']) && is_string($values['hashCachePath']) ? $values['hashCachePath'] : '/tmp';
+    $mysqlItemConfig->compress = isset($values['compress']) && is_bool($values['compress']) ? $values['compress'] : null;
+    $mysqlItemConfig->gzip = isset($values['gzip']) && is_string($values['gzip']) ? $values['gzip'] : null;
+    $mysqlItemConfig->mysqldump = isset($values['mysqldump']) && is_string($values['mysqldump']) ? $values['mysqldump'] : null;
+    $mysqlItemConfig->container = isset($values['container']) && is_string($values['container']) ? $values['container'] : null;
+    $mysqlItemConfig->dbName = isset($values['dbName']) && is_string($values['dbName']) ? $values['dbName'] : null;
+    $mysqlItemConfig->dbUser = isset($values['dbUser']) && is_string($values['dbUser']) ? $values['dbUser'] : null;
+    $mysqlItemConfig->dbPassword = isset($values['dbPassword']) && is_string($values['dbPassword']) ? $values['dbPassword'] : null;
     return [$mysqlItemConfig, $configCheckMessages];
 }
 
@@ -698,47 +682,20 @@ function getMysqlItemConfigFromArray(array $itemConfig): array
  */
 function getFilesItemConfigFromArray(array $itemConfig): array
 {
+    [$values, $configCheckMessages] = getItemConfigValuesFromArray($itemConfig, 'files');
     $filesItemConfig = new FilesItemConfig();
-
-    // get backup item config from array
-    [$backupItemConfig, $configCheckMessages] = getBackupItemConfigFromArray($itemConfig);
-    $filesItemConfig->name = $backupItemConfig->name;
-    $filesItemConfig->backupsPath = $backupItemConfig->backupsPath;
-    $filesItemConfig->daysToKeep = $backupItemConfig->daysToKeep;
-    $filesItemConfig->numberOfFilesToKeep = $backupItemConfig->numberOfFilesToKeep;
-    $filesItemConfig->numberOfFilesToKeepSet = $backupItemConfig->numberOfFilesToKeepSet;
-    $filesItemConfig->keepChangedFilesOnly = $backupItemConfig->keepChangedFilesOnly;
-    $filesItemConfig->keepChangedFilesOnlySet = $backupItemConfig->keepChangedFilesOnlySet;
-    $filesItemConfig->hashCachePath = $backupItemConfig->hashCachePath;
-    $filesItemConfig->hashCachePathSet = $backupItemConfig->hashCachePathSet;
-    $filesItemConfig->compress = $backupItemConfig->compress;
-    $filesItemConfig->gzip = $backupItemConfig->gzip;
-
-    // now for the specific files config
-    $tar = $itemConfig['tar'] ?? null;
-    if ($tar !== null && !is_string($tar)) {
-        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'tar' should be a string");
-    } else {
-        $filesItemConfig->tar = $tar;
-    }
-    if ($filesItemConfig->tar === '') {
-        $filesItemConfig->tar = null;
-    }
-
-    $path = $itemConfig['path'] ?? null;
-    if ($path !== null && !is_string($path)) {
-        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'path' should be a string");
-    } else {
-        $filesItemConfig->path = $path;
-    }
-    if ($filesItemConfig->path === '') {
-        $filesItemConfig->path = null;
-    }
-    foreach (['tar' => $filesItemConfig->tar, 'path' => $filesItemConfig->path] as $setting => $value) {
-        if ($value !== null && str_contains($value, "\0")) {
-            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'$setting' must not contain NUL");
-        }
-    }
+    $filesItemConfig->name = isset($values['name']) && is_string($values['name']) ? $values['name'] : null;
+    $filesItemConfig->backupsPath = isset($values['backupsPath']) && is_string($values['backupsPath']) ? $values['backupsPath'] : null;
+    $filesItemConfig->daysToKeep = isset($values['daysToKeep']) && is_int($values['daysToKeep']) ? $values['daysToKeep'] : -1;
+    $filesItemConfig->numberOfFilesToKeep = isset($values['numberOfFilesToKeep']) && is_int($values['numberOfFilesToKeep'])
+            ? $values['numberOfFilesToKeep']
+            : -1;
+    $filesItemConfig->keepChangedFilesOnly = isset($values['keepChangedFilesOnly']) && is_bool($values['keepChangedFilesOnly']) && $values['keepChangedFilesOnly'];
+    $filesItemConfig->hashCachePath = isset($values['hashCachePath']) && is_string($values['hashCachePath']) ? $values['hashCachePath'] : '/tmp';
+    $filesItemConfig->compress = isset($values['compress']) && is_bool($values['compress']) ? $values['compress'] : null;
+    $filesItemConfig->gzip = isset($values['gzip']) && is_string($values['gzip']) ? $values['gzip'] : null;
+    $filesItemConfig->tar = isset($values['tar']) && is_string($values['tar']) ? $values['tar'] : null;
+    $filesItemConfig->path = isset($values['path']) && is_string($values['path']) ? $values['path'] : null;
     return [$filesItemConfig, $configCheckMessages];
 }
 

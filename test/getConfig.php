@@ -60,8 +60,8 @@ defaults:
     backupsPath: /mysql-backups
     daysToKeep: 20
     hashCachePath: /mysql-hashes
-    gzip: /mysql-gzip
     mysqldump: /mysql-dump
+    container: mysql-default-container
     dbUser: mysql-user
     dbPassword: mysql-password
   files:
@@ -82,6 +82,7 @@ mysql:
     compress: false
     gzip: /item-gzip
     mysqldump: /item-dump
+    container: mysql-item-container
     dbName: item-database
     dbUser: item-user
     dbPassword: item-password
@@ -112,8 +113,9 @@ YAML);
         $this->assertTrue($inheritedMysql->keepChangedFilesOnly);
         $this->assertSame('/mysql-hashes', $inheritedMysql->hashCachePath);
         $this->assertTrue($inheritedMysql->compress);
-        $this->assertSame('/mysql-gzip', $inheritedMysql->gzip);
+        $this->assertSame('/common-gzip', $inheritedMysql->gzip);
         $this->assertSame('/mysql-dump', $inheritedMysql->mysqldump);
+        $this->assertSame('mysql-default-container', $inheritedMysql->container);
         $this->assertSame('mysql-user', $inheritedMysql->dbUser);
         $this->assertSame('mysql-password', $inheritedMysql->dbPassword);
 
@@ -127,6 +129,7 @@ YAML);
         $this->assertFalse($overriddenMysql->compress);
         $this->assertSame('/item-gzip', $overriddenMysql->gzip);
         $this->assertSame('/item-dump', $overriddenMysql->mysqldump);
+        $this->assertSame('mysql-item-container', $overriddenMysql->container);
         $this->assertSame('item-user', $overriddenMysql->dbUser);
         $this->assertSame('item-password', $overriddenMysql->dbPassword);
 
@@ -171,6 +174,34 @@ YAML);
             "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
             "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
         ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $errors));
+    }
+
+    public function testExplicitMinusOneRetentionOverridesTypeAndItemDefaults(): void
+    {
+        [$typeConfig] = getConfig(<<<'YAML'
+title: Backups
+defaults:
+  daysToKeep: 10
+  mysql:
+    daysToKeep: -1
+mysql:
+  database: {}
+YAML);
+
+        $this->assertSame(-1, $typeConfig->mySqlItems[0]->daysToKeep);
+
+        [$itemConfig] = getConfig(<<<'YAML'
+title: Backups
+defaults:
+  daysToKeep: 10
+  mysql:
+    daysToKeep: 20
+mysql:
+  database:
+    daysToKeep: -1
+YAML);
+
+        $this->assertSame(-1, $itemConfig->mySqlItems[0]->daysToKeep);
     }
 
     public function testNulInShorthandFilePathIsReported(): void
