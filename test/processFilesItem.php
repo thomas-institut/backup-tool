@@ -33,10 +33,18 @@ final class processFilesItem extends TestCase
             $params = new RunParameters();
             $params->silent = true;
 
-            processFilesItem($config, '2026-12-01-100200', $params);
+            $this->assertTrue(processFilesItem($config, '2026-12-01-100200', $params));
 
             $archivePath = $backupDirectory . '/source-files-2026-12-01-100200.tar.gz';
             $this->assertFileExists($archivePath);
+            $archiveBytes = file_get_contents($archivePath);
+            $this->assertIsString($archiveBytes);
+            $this->assertSame("\0\0\0\0", substr($archiveBytes, 4, 4));
+
+            $secondArchivePath = $backupDirectory . '/source-files-2026-12-01-100201.tar.gz';
+            $this->assertTrue(processFilesItem($config, '2026-12-01-100201', $params));
+            $this->assertSame($archiveBytes, file_get_contents($secondArchivePath));
+
             $archiveContents = [];
             exec(escapeshellarg('/usr/bin/tar') . ' -tzf ' . escapeshellarg($archivePath), $archiveContents, $exitCode);
 
@@ -178,8 +186,8 @@ final class processFilesItem extends TestCase
         mkdir($sourceDirectory, 0777, true);
         mkdir($backupDirectory);
         file_put_contents($sourceDirectory . '/data.txt', 'data');
-        $oldBackup = $backupDirectory . '/files-2026-12-01-100100.tar';
-        $newBackup = $backupDirectory . '/files-2026-12-01-100200.tar';
+        $oldBackup = $backupDirectory . '/files-2026-12-01-100100.tar.gz';
+        $newBackup = $backupDirectory . '/files-2026-12-01-100200.tar.gz';
 
         try {
             $config = new FilesItemConfig();
@@ -189,7 +197,8 @@ final class processFilesItem extends TestCase
             $config->numberOfFilesToKeep = -1;
             $config->keepChangedFilesOnly = false;
             $config->hashCachePath = $hashCachePath;
-            $config->compress = false;
+            $config->compress = true;
+            $config->gzip = '/usr/bin/gzip';
             $config->tar = '/usr/bin/tar';
             $config->path = $sourceDirectory;
             $params = new RunParameters();
@@ -202,6 +211,100 @@ final class processFilesItem extends TestCase
 
             $this->assertFileExists($oldBackup);
             $this->assertFileDoesNotExist($newBackup);
+        } finally {
+            $directoryIterator = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($testDirectory, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($directoryIterator as $fileInfo) {
+                if ($fileInfo->isDir()) {
+                    rmdir($fileInfo->getPathname());
+                } else {
+                    unlink($fileInfo->getPathname());
+                }
+            }
+            rmdir($testDirectory);
+        }
+    }
+
+    public function testCompressedFilesRequireGzipBeforeCreatingBackup(): void
+    {
+        $testDirectory = sys_get_temp_dir() . '/backup-tool-files-no-gzip-' . bin2hex(random_bytes(5));
+        $sourceDirectory = $testDirectory . '/source';
+        $backupDirectory = $testDirectory . '/backups';
+        mkdir($sourceDirectory, 0777, true);
+        mkdir($backupDirectory);
+        file_put_contents($sourceDirectory . '/data.txt', 'data');
+
+        try {
+            $config = new FilesItemConfig();
+            $config->name = 'files';
+            $config->backupsPath = $backupDirectory;
+            $config->compress = true;
+            $config->tar = '/usr/bin/tar';
+            $config->path = $sourceDirectory;
+            $params = new RunParameters();
+            $params->silent = true;
+
+            $this->assertFalse(processFilesItem($config, '2026-12-01-100200', $params));
+            $this->assertSame([], glob($backupDirectory . '/*') ?: []);
+        } finally {
+            $directoryIterator = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($testDirectory, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($directoryIterator as $fileInfo) {
+                if ($fileInfo->isDir()) {
+                    rmdir($fileInfo->getPathname());
+                } else {
+                    unlink($fileInfo->getPathname());
+                }
+            }
+            rmdir($testDirectory);
+        }
+    }
+
+    public function testCompressedTarAndGzipFailuresStopBeforeRetentionCleanup(): void
+    {
+        $testDirectory = sys_get_temp_dir() . '/backup-tool-files-pipeline-failure-' . bin2hex(random_bytes(5));
+        $sourceDirectory = $testDirectory . '/source';
+        $backupDirectory = $testDirectory . '/backups';
+        $failingTar = $testDirectory . '/failing-tar';
+        $failingGzip = $testDirectory . '/failing-gzip';
+        $successfulGzip = $testDirectory . '/successful-gzip';
+        mkdir($sourceDirectory, 0777, true);
+        mkdir($backupDirectory);
+        file_put_contents($sourceDirectory . '/data.txt', 'data');
+        $oldBackup = $backupDirectory . '/files-old.tar.gz';
+        file_put_contents($oldBackup, 'old backup');
+        touch($oldBackup, time() - 3 * 86400);
+
+        try {
+            file_put_contents($failingTar, "#!/bin/sh\nprintf 'tar failure\\n' >&2\nexit 9\n");
+            chmod($failingTar, 0755);
+            file_put_contents($successfulGzip, "#!/bin/sh\ncat >/dev/null\nexit 0\n");
+            chmod($successfulGzip, 0755);
+            file_put_contents($failingGzip, "#!/bin/sh\ncat >/dev/null\nprintf 'gzip failure\\n' >&2\nexit 11\n");
+            chmod($failingGzip, 0755);
+
+            $config = new FilesItemConfig();
+            $config->name = 'files';
+            $config->backupsPath = $backupDirectory;
+            $config->daysToKeep = 1;
+            $config->compress = true;
+            $config->gzip = $successfulGzip;
+            $config->tar = $failingTar;
+            $config->path = $sourceDirectory;
+            $params = new RunParameters();
+            $params->silent = true;
+
+            $this->assertFalse(processFilesItem($config, '2026-12-01-100200', $params));
+            $this->assertFileExists($oldBackup);
+
+            $config->gzip = $failingGzip;
+            $config->tar = '/usr/bin/tar';
+            $this->assertFalse(processFilesItem($config, '2026-12-01-100201', $params));
+            $this->assertFileExists($oldBackup);
         } finally {
             $directoryIterator = new RecursiveIteratorIterator(
                 new RecursiveDirectoryIterator($testDirectory, FilesystemIterator::SKIP_DOTS),

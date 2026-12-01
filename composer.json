@@ -16,6 +16,7 @@
     "ext-posix": "*"
   },
   "require-dev": {
+    "ext-zlib": "*",
     "phpunit/phpunit": "^12",
     "phpstan/phpstan": "^2.3",
     "rector/rector": "^2.9"

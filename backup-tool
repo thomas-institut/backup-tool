@@ -1,4 +1,4 @@
-#!/usr/bin/php -q
+#!/usr/bin/env php
 <?php
 /*
  *  Copyright (C) 2026 Universität zu Köln
@@ -792,7 +792,7 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
     $outputPath = $itemConfig->backupsPath . '/' . $itemConfig->name . '-' . $date;
     if ($itemConfig->compress) {
         $cmd .= sprintf(
-                ' | %s -c >%s',
+                ' | %s -n -c >%s',
                 escapeshellarg($itemConfig->gzip),
                 escapeshellarg($outputPath . '.sql.gz')
         );
@@ -852,6 +852,10 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
         printError(!$params->silent, "Files item '$itemConfig->name' has no tar configured");
         return false;
     }
+    if ($itemConfig->compress === true && $itemConfig->gzip === null) {
+        printError(!$params->silent, "Files item '$itemConfig->name' has no gzip configured");
+        return false;
+    }
     if ($itemConfig->name === null) {
         printError(!$params->silent, 'Files item has no name configured');
         return false;
@@ -866,15 +870,23 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
         printError(!$params->silent, "Files item '$itemConfig->name' backup path '$itemConfig->backupsPath' does not exist or is not a directory");
         return false;
     }
-    $flags = $itemConfig->compress ? '-zcf' : '-cf';
     $archivePath = $backupPath . '/' . $itemConfig->name . '-' . $date . '.tar.gz';
-    $cmd = sprintf(
-            'cd / && %s %s %s -- %s',
-            escapeshellarg($itemConfig->tar),
-            $flags,
-            escapeshellarg($archivePath),
-            escapeshellarg($realPath)
-    );
+    if ($itemConfig->compress) {
+        $cmd = sprintf(
+                'cd / && %s -cf - -- %s | %s -n -c >%s',
+                escapeshellarg($itemConfig->tar),
+                escapeshellarg($realPath),
+                escapeshellarg($itemConfig->gzip),
+                escapeshellarg($archivePath)
+        );
+    } else {
+        $cmd = sprintf(
+                'cd / && %s -cf %s -- %s',
+                escapeshellarg($itemConfig->tar),
+                escapeshellarg($archivePath),
+                escapeshellarg($realPath)
+        );
+    }
     if (!runCommand($cmd, $params->silent, $params->dryRun)) {
         if (!$params->silent) {
             print("\n");

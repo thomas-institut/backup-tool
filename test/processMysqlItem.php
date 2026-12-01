@@ -27,7 +27,7 @@ final class processMysqlItem extends TestCase
         $output = ob_get_clean();
 
         $expectedCommand = sprintf(
-            'MYSQL_PWD=%s %s -u %s -- %s | %s -c >%s',
+            'MYSQL_PWD=%s %s -u %s -- %s | %s -n -c >%s',
             escapeshellarg("p'ass \$HOME"),
             escapeshellarg('/tools/mysql client/mysqldump'),
             escapeshellarg("backup user'1"),
@@ -173,12 +173,11 @@ final class processMysqlItem extends TestCase
         $testDirectory = sys_get_temp_dir() . '/backup-tool-mysql-change-' . bin2hex(random_bytes(5));
         $backupDirectory = $testDirectory . '/backups';
         $hashCachePath = $testDirectory . '/hashes';
-        $oldBackup = $backupDirectory . '/database-old.sql';
-        $newBackup = $backupDirectory . '/database-2026-12-01-100200.sql';
+        $oldBackup = $backupDirectory . '/database-2026-12-01-100100.sql.gz';
+        $secondBackup = $backupDirectory . '/database-2026-12-01-100200.sql.gz';
+        $newBackup = $backupDirectory . '/database-2026-12-01-100300.sql.gz';
         $mysqldump = $testDirectory . '/mysqldump';
         mkdir($backupDirectory, 0777, true);
-        file_put_contents($oldBackup, "identical dump\n");
-        touch($oldBackup, 1_700_000_100);
 
         try {
             file_put_contents($mysqldump, "#!/bin/sh\nprintf 'identical dump\\n'\n");
@@ -189,18 +188,31 @@ final class processMysqlItem extends TestCase
             $config->backupsPath = $backupDirectory;
             $config->daysToKeep = -1;
             $config->numberOfFilesToKeep = -1;
-            $config->keepChangedFilesOnly = true;
+            $config->keepChangedFilesOnly = false;
             $config->hashCachePath = $hashCachePath;
-            $config->compress = false;
+            $config->compress = true;
+            $config->gzip = '/usr/bin/gzip';
             $config->mysqldump = $mysqldump;
             $config->dbName = 'application';
             $config->dbUser = 'backup';
             $params = new RunParameters();
             $params->silent = true;
 
+            $this->assertTrue(processMysqlItem($config, '2026-12-01-100100', $params));
+            $oldBackupBytes = file_get_contents($oldBackup);
+            $this->assertIsString($oldBackupBytes);
+            $this->assertSame("\0\0\0\0", substr($oldBackupBytes, 4, 4));
+            $this->assertSame("identical dump\n", gzdecode($oldBackupBytes));
+            touch($oldBackup, 1_700_000_100);
+
             $this->assertTrue(processMysqlItem($config, '2026-12-01-100200', $params));
+            $this->assertSame($oldBackupBytes, file_get_contents($secondBackup));
+
+            $config->keepChangedFilesOnly = true;
+            $this->assertTrue(processMysqlItem($config, '2026-12-01-100300', $params));
             $this->assertFileExists($oldBackup);
             $this->assertFileDoesNotExist($newBackup);
+            $this->assertFileDoesNotExist($secondBackup);
         } finally {
             foreach (glob($backupDirectory . '/*') ?: [] as $path) {
                 unlink($path);
