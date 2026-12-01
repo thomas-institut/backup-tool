@@ -24,6 +24,7 @@ const Version = 'BackupTool 1.0.0 (2026 Dec 01)';
 const DefaultMySqlDump = '/usr/bin/mysqldump';
 const DefaultTar = '/usr/bin/tar';
 const DefaultGzip = '/usr/bin/gzip';
+const DefaultBash = '/bin/bash';
 
 global $argv;
 global $argc;
@@ -68,6 +69,13 @@ readonly class DeletionInfo
 
 class BackupItemConfig
 {
+    /**
+     * Source key from the configuration mapping.
+     */
+    public string $configKey = '';
+
+    /** @var string[] */
+    public array $configurationErrors = [];
     /**
      * Backup item name, which will be used to generate the backup filename.
      */
@@ -148,6 +156,9 @@ class MysqlItemConfig extends BackupItemConfig
      * Database password to use to connect to the database.
      */
     public ?string $dbPassword = null;
+
+    /** Resolved host Docker executable, populated by preflight. */
+    public ?string $docker = null;
 }
 
 class Config
@@ -183,17 +194,17 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) {
 }
 
 // === MAIN ===
-$systemCheck = checkSystem();
-if ($systemCheck !== '') {
-    print $systemCheck . "\n";
-    exit(1);
-}
-
 $params = getRunParameters($argc, $argv);
 
 if ($params->printVersion) {
     print Version . "\n";
     exit(0);
+}
+
+$systemCheck = checkSystem();
+if ($systemCheck !== '') {
+    fwrite(STDERR, $systemCheck . "\n");
+    exit(1);
 }
 
 if ($params->configFile === '') {
@@ -209,7 +220,7 @@ $verbose = !$params->silent;
 
 $configFileContents = file_get_contents($params->configFile);
 if ($configFileContents === false) {
-    print "Could not read  config file: $params->configFile\n";
+    fwrite(STDERR, "Could not read config file: $params->configFile\n");
     exit(1);
 }
 
@@ -223,12 +234,20 @@ foreach ($configCheckMessages as $configCheckMessage) {
             break;
         case ConfigCheckMessageType::Error:
             $thereAreErrors = true;
-            print "ERROR: " . $configCheckMessage->message . "\n";
+            fwrite(STDERR, "ERROR: " . $configCheckMessage->message . "\n");
     }
 }
 
 if ($thereAreErrors) {
     exit(1);
+}
+
+[$mysqlItems, $filesItems, $preflightMessages] = preflightConfig($config);
+foreach ($preflightMessages as $preflightMessage) {
+    fwrite(STDERR, $preflightMessage . "\n");
+}
+if ($preflightMessages !== []) {
+    $thereAreErrors = true;
 }
 
 $start = microtime(true);
@@ -243,13 +262,13 @@ if ($verbose) {
     print("START: " . date("Y-m-d H:i:s") . "\n");
 }
 
-foreach ($config->mySqlItems as $mysqlItem) {
+foreach ($mysqlItems as $mysqlItem) {
     if (!processMysqlItem($mysqlItem, $date, $params)) {
         $thereAreErrors = true;
     }
 }
 
-foreach ($config->filesItems as $filesItem) {
+foreach ($filesItems as $filesItem) {
     if (!processFilesItem($filesItem, $date, $params)) {
         $thereAreErrors = true;
     }
@@ -295,17 +314,44 @@ function getConfig(string $configFileContents): array
     $defaultsValues = [];
     $mysqlDefaultsValues = [];
     $filesDefaultsValues = [];
-    if (isset($userConfig['defaults']) && is_array($userConfig['defaults'])) {
-        $defaultConfig = $userConfig['defaults'];
-        [$defaultsValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($defaultConfig);
-        $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
-        if (isset($defaultConfig['mysql']) && is_array($defaultConfig['mysql'])) {
-            [$mysqlDefaultsValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($defaultConfig['mysql'], 'mysql');
+    if (array_key_exists('defaults', $userConfig)) {
+        if (!is_array($userConfig['defaults'])) {
+            $configCheckMessages[] = new ConfigCheckMessage(
+                    ConfigCheckMessageType::Error,
+                    "defaults config section should be an array, " . gettype($userConfig['defaults']) . " given"
+            );
+        } elseif ($userConfig['defaults'] !== [] && array_is_list($userConfig['defaults'])) {
+            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, 'defaults config section should be a mapping');
+        } else {
+            $defaultConfig = $userConfig['defaults'];
+            [$defaultsValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($defaultConfig);
             $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
-        }
-        if (isset($defaultConfig['files']) && is_array($defaultConfig['files'])) {
-            [$filesDefaultsValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($defaultConfig['files'], 'files');
-            $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
+            foreach (['mysql' => 'mysql', 'files' => 'files'] as $defaultType => $itemType) {
+                if (!array_key_exists($defaultType, $defaultConfig)) {
+                    continue;
+                }
+                if (!is_array($defaultConfig[$defaultType])) {
+                    $configCheckMessages[] = new ConfigCheckMessage(
+                            ConfigCheckMessageType::Error,
+                            "defaults.$defaultType config section should be an array, " . gettype($defaultConfig[$defaultType]) . " given"
+                    );
+                    continue;
+                }
+                if ($defaultConfig[$defaultType] !== [] && array_is_list($defaultConfig[$defaultType])) {
+                    $configCheckMessages[] = new ConfigCheckMessage(
+                            ConfigCheckMessageType::Error,
+                            "defaults.$defaultType config section should be a mapping"
+                    );
+                    continue;
+                }
+                [$typeDefaultsValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($defaultConfig[$defaultType], $itemType);
+                $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
+                if ($defaultType === 'mysql') {
+                    $mysqlDefaultsValues = $typeDefaultsValues;
+                } else {
+                    $filesDefaultsValues = $typeDefaultsValues;
+                }
+            }
         }
     }
 
@@ -349,27 +395,37 @@ function getConfig(string $configFileContents): array
     );
 
     // Build each item by overlaying its settings on the resolved type defaults.
-    if (isset($userConfig['mysql'])) {
+    if (array_key_exists('mysql', $userConfig)) {
         if (!is_array($userConfig['mysql'])) {
             $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql config section should be an array, " . gettype($userConfig['mysql']) . " given");
+        } elseif ($userConfig['mysql'] !== [] && array_is_list($userConfig['mysql'])) {
+            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, 'mysql config section should be a mapping');
         } else {
             foreach ($userConfig['mysql'] as $name => $mySqlConfig) {
                 $mySqlConfig ??= [];
                 if (!is_array($mySqlConfig)) {
-                    $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "mysql item '$name' config should be an array, " . gettype($mySqlConfig) . " given");
+                    $mysqlItemConfig = new MysqlItemConfig();
+                    $mysqlItemConfig->configKey = (string) $name;
+                    $mysqlItemConfig->name = is_string($name) ? $name : null;
+                    $mysqlItemConfig->configurationErrors[] = "config should be an array, " . gettype($mySqlConfig) . " given";
+                    $config->mySqlItems[] = $mysqlItemConfig;
                     continue;
                 }
                 [$itemValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($mySqlConfig, 'mysql');
-                $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
+                $itemErrors = array_map(static fn (ConfigCheckMessage $message): string => $message->message, $itemConfigCheckMessages);
                 $itemName = $itemValues['name'] ?? null;
                 if ($itemName === null) {
                     if (!is_string($name)) {
-                        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'name' should be a string");
+                        $itemErrors[] = "'name' should be a string";
                     } else {
                         $itemName = $name;
                         $nameConfig = new BackupItemConfig();
                         $nameConfig->name = $itemName;
-                        $configCheckMessages = array_merge($configCheckMessages, validateBackupItemConfig($nameConfig, true));
+                        $nameErrors = validateBackupItemConfig($nameConfig, true);
+                        $itemErrors = array_merge(
+                                $itemErrors,
+                                array_map(static fn (ConfigCheckMessage $message): string => $message->message, $nameErrors)
+                        );
                     }
                 }
                 $mysqlItemKeys = $commonSettings + array_flip(['mysqldump', 'container', 'dbUser', 'dbPassword']);
@@ -379,34 +435,46 @@ function getConfig(string $configFileContents): array
                         ['name' => $itemName, 'dbName' => $itemValues['dbName'] ?? $itemName]
                 );
                 [$mysqlItemConfig] = getMysqlItemConfigFromArray($resolvedValues);
+                $mysqlItemConfig->configKey = (string) $name;
+                $mysqlItemConfig->configurationErrors = $itemErrors;
                 $config->mySqlItems[] = $mysqlItemConfig;
             }
         }
     }
 
-    if (isset($userConfig['files'])) {
+    if (array_key_exists('files', $userConfig)) {
         if (!is_array($userConfig['files'])) {
             $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files config section should be an array");
+        } elseif ($userConfig['files'] !== [] && array_is_list($userConfig['files'])) {
+            $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, 'files config section should be a mapping');
         } else {
             foreach ($userConfig['files'] as $name => $filesConfig) {
                 if (is_string($filesConfig)) {
                     $filesConfig = ['path' => $filesConfig];
                 }
                 if (!is_array($filesConfig)) {
-                    $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "files item '$name' config should be an array");
+                    $filesItemConfig = new FilesItemConfig();
+                    $filesItemConfig->configKey = (string) $name;
+                    $filesItemConfig->name = is_string($name) ? $name : null;
+                    $filesItemConfig->configurationErrors[] = 'config should be an array';
+                    $config->filesItems[] = $filesItemConfig;
                     continue;
                 }
                 [$itemValues, $itemConfigCheckMessages] = getItemConfigValuesFromArray($filesConfig, 'files');
-                $configCheckMessages = array_merge($configCheckMessages, $itemConfigCheckMessages);
+                $itemErrors = array_map(static fn (ConfigCheckMessage $message): string => $message->message, $itemConfigCheckMessages);
                 $itemName = $itemValues['name'] ?? null;
                 if ($itemName === null) {
                     if (!is_string($name)) {
-                        $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'name' should be a string");
+                        $itemErrors[] = "'name' should be a string";
                     } else {
                         $itemName = $name;
                         $nameConfig = new BackupItemConfig();
                         $nameConfig->name = $itemName;
-                        $configCheckMessages = array_merge($configCheckMessages, validateBackupItemConfig($nameConfig, true));
+                        $nameErrors = validateBackupItemConfig($nameConfig, true);
+                        $itemErrors = array_merge(
+                                $itemErrors,
+                                array_map(static fn (ConfigCheckMessage $message): string => $message->message, $nameErrors)
+                        );
                     }
                 }
                 $filesItemKeys = $commonSettings + array_flip(['tar']);
@@ -416,12 +484,194 @@ function getConfig(string $configFileContents): array
                         ['name' => $itemName, 'path' => $itemValues['path'] ?? null]
                 );
                 [$filesItemConfig] = getFilesItemConfigFromArray($resolvedValues);
+                $filesItemConfig->configKey = (string) $name;
+                $filesItemConfig->configurationErrors = $itemErrors;
                 $config->filesItems[] = $filesItemConfig;
             }
         }
     }
 
     return [$config, $configCheckMessages];
+}
+
+/**
+ * @return array{0: MysqlItemConfig[], 1: FilesItemConfig[], 2: string[]}
+ */
+function preflightConfig(Config $config): array
+{
+    $validMysqlItems = [];
+    $validFilesItems = [];
+    $skippedItems = [];
+
+    foreach ($config->mySqlItems as $item) {
+        $errors = $item->configurationErrors;
+        $itemKey = $item->configKey !== '' ? $item->configKey : ($item->name ?? '(unnamed)');
+        $label = "MySQL item '$itemKey'";
+
+        if ($item->name === null) {
+            $errors[] = 'no name configured';
+        }
+        if ($item->dbName === null) {
+            $errors[] = 'no dbName configured';
+        }
+        if ($item->dbUser === null) {
+            $errors[] = 'no dbUser configured';
+        }
+        if ($item->backupsPath === null) {
+            $errors[] = 'no backupsPath configured';
+        }
+        if ($item->mysqldump === null) {
+            $errors[] = 'no mysqldump configured';
+        }
+        if ($item->compress === true && $item->gzip === null) {
+            $errors[] = 'no gzip configured';
+        }
+
+        if ($item->backupsPath !== null) {
+            $backupPath = realpath($item->backupsPath);
+            if ($backupPath === false || !is_dir($backupPath)) {
+                $errors[] = "backup path '$item->backupsPath' does not exist or is not a directory";
+            } elseif (!is_writable($backupPath) || !is_executable($backupPath)) {
+                $errors[] = "backup path '$item->backupsPath' is not writable and searchable";
+            } else {
+                $item->backupsPath = $backupPath;
+            }
+        }
+
+        if ($item->container === null && $item->mysqldump !== null) {
+            $resolvedMysqlDump = resolveExecutable($item->mysqldump);
+            if ($resolvedMysqlDump === null) {
+                $errors[] = "mysqldump executable '$item->mysqldump' was not found or is not executable";
+            } else {
+                $item->mysqldump = $resolvedMysqlDump;
+            }
+        }
+        if ($item->container !== null) {
+            $item->docker = resolveExecutable('docker');
+            if ($item->docker === null) {
+                $errors[] = 'Docker executable was not found or is not executable';
+            }
+        }
+        if ($item->compress === true && $item->gzip !== null) {
+            $resolvedGzip = resolveExecutable($item->gzip);
+            if ($resolvedGzip === null) {
+                $errors[] = "gzip executable '$item->gzip' was not found or is not executable";
+            } else {
+                $item->gzip = $resolvedGzip;
+            }
+        }
+        if ($item->keepChangedFilesOnly && (!is_dir($item->hashCachePath) || !is_writable($item->hashCachePath) || !is_executable($item->hashCachePath))) {
+            $errors[] = "hash cache path '$item->hashCachePath' does not exist or is not writable and searchable";
+        }
+
+        if ($errors !== []) {
+            foreach (array_unique($errors) as $error) {
+                $skippedItems[] = "SKIPPED: $label: $error";
+            }
+        } else {
+            $validMysqlItems[] = $item;
+        }
+    }
+
+    foreach ($config->filesItems as $item) {
+        $errors = $item->configurationErrors;
+        $itemKey = $item->configKey !== '' ? $item->configKey : ($item->name ?? '(unnamed)');
+        $label = "Files item '$itemKey'";
+
+        if ($item->name === null) {
+            $errors[] = 'no name configured';
+        }
+        if ($item->path === null) {
+            $errors[] = 'no path configured';
+        }
+        if ($item->backupsPath === null) {
+            $errors[] = 'no backupsPath configured';
+        }
+        if ($item->tar === null) {
+            $errors[] = 'no tar configured';
+        }
+        if ($item->compress === true && $item->gzip === null) {
+            $errors[] = 'no gzip configured';
+        }
+
+        if ($item->path !== null) {
+            $sourcePath = realpath($item->path);
+            if ($sourcePath === false) {
+                $errors[] = "source path '$item->path' does not exist";
+            } elseif (!is_readable($sourcePath) || (is_dir($sourcePath) && !is_executable($sourcePath))) {
+                $errors[] = "source path '$item->path' is not readable and searchable";
+            } else {
+                $item->path = $sourcePath;
+            }
+        }
+        if ($item->backupsPath !== null) {
+            $backupPath = realpath($item->backupsPath);
+            if ($backupPath === false || !is_dir($backupPath)) {
+                $errors[] = "backup path '$item->backupsPath' does not exist or is not a directory";
+            } elseif (!is_writable($backupPath) || !is_executable($backupPath)) {
+                $errors[] = "backup path '$item->backupsPath' is not writable and searchable";
+            } else {
+                $item->backupsPath = $backupPath;
+            }
+        }
+        if ($item->tar !== null) {
+            $resolvedTar = resolveExecutable($item->tar);
+            if ($resolvedTar === null) {
+                $errors[] = "tar executable '$item->tar' was not found or is not executable";
+            } else {
+                $item->tar = $resolvedTar;
+            }
+        }
+        if ($item->compress === true && $item->gzip !== null) {
+            $resolvedGzip = resolveExecutable($item->gzip);
+            if ($resolvedGzip === null) {
+                $errors[] = "gzip executable '$item->gzip' was not found or is not executable";
+            } else {
+                $item->gzip = $resolvedGzip;
+            }
+        }
+        if ($item->keepChangedFilesOnly && (!is_dir($item->hashCachePath) || !is_writable($item->hashCachePath) || !is_executable($item->hashCachePath))) {
+            $errors[] = "hash cache path '$item->hashCachePath' does not exist or is not writable and searchable";
+        }
+
+        if ($errors !== []) {
+            foreach (array_unique($errors) as $error) {
+                $skippedItems[] = "SKIPPED: $label: $error";
+            }
+        } else {
+            $validFilesItems[] = $item;
+        }
+    }
+
+    return [$validMysqlItems, $validFilesItems, $skippedItems];
+}
+
+function resolveExecutable(string $executable, ?string $searchPath = null): ?string
+{
+    if ($executable === '' || str_contains($executable, "\0")) {
+        return null;
+    }
+
+    if (str_contains($executable, DIRECTORY_SEPARATOR)) {
+        $path = str_starts_with($executable, DIRECTORY_SEPARATOR)
+                ? $executable
+                : getcwd() . DIRECTORY_SEPARATOR . $executable;
+        $resolvedPath = realpath($path);
+        return $resolvedPath !== false && is_file($resolvedPath) && is_executable($resolvedPath)
+                ? $resolvedPath
+                : null;
+    }
+
+    $searchPath ??= getenv('PATH') ?: '';
+    foreach (explode(PATH_SEPARATOR, $searchPath) as $directory) {
+        $candidate = ($directory === '' ? '.' : $directory) . DIRECTORY_SEPARATOR . $executable;
+        $resolvedPath = realpath($candidate);
+        if ($resolvedPath !== false && is_file($resolvedPath) && is_executable($resolvedPath)) {
+            return $resolvedPath;
+        }
+    }
+
+    return null;
 }
 
 /**
@@ -757,9 +1007,11 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
         $cmd .= ' >' . escapeshellarg($outputPath . '.sql');
     }
     if ($itemConfig->container !== null) {
+        $dockerCommand = $itemConfig->docker === null ? 'docker' : escapeshellarg($itemConfig->docker);
         $cmd = sprintf(
-                'MYSQL_PWD=%s docker exec -e MYSQL_PWD %s %s',
+                'MYSQL_PWD=%s %s exec -e MYSQL_PWD %s %s',
                 escapeshellarg($itemConfig->dbPassword ?? ''),
+                $dockerCommand,
                 escapeshellarg($itemConfig->container),
                 $cmd
         );
@@ -1198,11 +1450,12 @@ function getUserConfig(string $configFileContents): array
         if ($userConfig === false) {
             $userConfig = [];
             $yamlParsingProblems[] = 'YAML returned false';
-        } else {
-            if (!is_array($userConfig)) {
-                $userConfig = [];
-                $yamlParsingProblems[] = 'YAML did not return an array';
-            }
+        } elseif (!is_array($userConfig)) {
+            $userConfig = [];
+            $yamlParsingProblems[] = 'YAML did not return an array';
+        } elseif ($userConfig !== [] && array_is_list($userConfig)) {
+            $userConfig = [];
+            $yamlParsingProblems[] = 'YAML did not return a mapping';
         }
     } finally {
         restore_error_handler();
@@ -1220,7 +1473,7 @@ function runCommand(string $command, bool $silent, bool $dryRun): bool
         return true;
     }
     $process = proc_open(
-            ['/bin/bash', '-o', 'pipefail', '-c', $command],
+            [DefaultBash, '-o', 'pipefail', '-c', $command],
             [
                     0 => ['file', '/dev/null', 'r'],
                     1 => ['file', '/dev/null', 'w'],
@@ -1278,6 +1531,12 @@ function checkSystem(): string
 {
     if (!extension_loaded('yaml')) {
         return 'YAML extension is not loaded';
+    }
+    if (!function_exists('proc_open')) {
+        return 'The proc_open function is not available';
+    }
+    if (resolveExecutable(DefaultBash) === null) {
+        return 'Bash is not available at ' . DefaultBash;
     }
     return '';
 }

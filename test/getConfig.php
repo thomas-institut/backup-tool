@@ -6,7 +6,7 @@ use PHPUnit\Framework\TestCase;
 
 final class getConfig extends TestCase
 {
-    public function testTypeErrorsFromDefaultsAndItemsAreMergedIntoConfigMessages(): void
+    public function testDefaultErrorsAreFatalAndItemErrorsStayAttachedToTheirItems(): void
     {
         [$config, $messages] = getConfig(<<<'YAML'
 defaults:
@@ -31,10 +31,6 @@ YAML);
             [ConfigCheckMessageType::Error, "'name' should be a string"],
             [ConfigCheckMessageType::Error, "'container' should be a string"],
             [ConfigCheckMessageType::Error, "'tar' should be a string"],
-            [ConfigCheckMessageType::Error, "'name' should be a string"],
-            [ConfigCheckMessageType::Error, "'dbName' should be a string"],
-            [ConfigCheckMessageType::Error, "'backupsPath' should be a string"],
-            [ConfigCheckMessageType::Error, "'path' should be a string"],
         ], array_map(
             static fn (ConfigCheckMessage $message): array => [$message->type, $message->message],
             array_values(array_filter(
@@ -42,6 +38,10 @@ YAML);
                 static fn (ConfigCheckMessage $message): bool => $message->type === ConfigCheckMessageType::Error
             ))
         ));
+        $this->assertSame(["'name' should be a string", "'dbName' should be a string"], $config->mySqlItems[0]->configurationErrors);
+        $this->assertSame(["'backupsPath' should be a string", "'path' should be a string"], $config->filesItems[0]->configurationErrors);
+        $this->assertSame('application', $config->mySqlItems[0]->configKey);
+        $this->assertSame('documents', $config->filesItems[0]->configKey);
     }
 
     public function testDefaultsAreInheritedAndOverriddenByCategoryAndItemConfig(): void
@@ -159,21 +159,24 @@ YAML);
 
     public function testInvalidInferredNamesAreReported(): void
     {
-        [, $messages] = getConfig(<<<'YAML'
+        [$config, $messages] = getConfig(<<<'YAML'
 mysql:
   'database backup': {}
 files:
   'system/config': /etc
 YAML);
 
-        $errors = array_values(array_filter(
-            $messages,
-            static fn (ConfigCheckMessage $message): bool => $message->type === ConfigCheckMessageType::Error
-        ));
         $this->assertSame([
             "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
             "'name' must be a non-empty filename without whitespace or '/' and cannot be '.' or '..'",
-        ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $errors));
+        ], [
+            ...$config->mySqlItems[0]->configurationErrors,
+            ...$config->filesItems[0]->configurationErrors,
+        ]);
+        $this->assertSame([], array_values(array_filter(
+            $messages,
+            static fn (ConfigCheckMessage $message): bool => $message->type === ConfigCheckMessageType::Error
+        )));
     }
 
     public function testExplicitMinusOneRetentionOverridesTypeAndItemDefaults(): void
@@ -208,16 +211,47 @@ YAML);
     {
         $configFileContents = yaml_emit(['files' => ['unsafe-path' => "/tmp\0source"]]);
 
-        [, $messages] = getConfig($configFileContents);
+        [$config, $messages] = getConfig($configFileContents);
+
+        $this->assertSame(["'path' must not contain NUL"], $config->filesItems[0]->configurationErrors);
+        $this->assertSame([], array_values(array_filter(
+            $messages,
+            static fn (ConfigCheckMessage $message): bool => $message->type === ConfigCheckMessageType::Error
+        )));
+    }
+
+    public function testMalformedDefaultsAndTopLevelSectionsAreFatal(): void
+    {
+        [, $messages] = getConfig(<<<'YAML'
+defaults: false
+mysql: false
+files: []
+YAML);
+
         $errors = array_values(array_filter(
             $messages,
             static fn (ConfigCheckMessage $message): bool => $message->type === ConfigCheckMessageType::Error
         ));
 
-        $this->assertSame(["'path' must not contain NUL"], array_map(
-            static fn (ConfigCheckMessage $message): string => $message->message,
-            $errors
-        ));
+        $this->assertSame([
+            'defaults config section should be an array, boolean given',
+            'mysql config section should be an array, boolean given',
+        ], array_map(static fn (ConfigCheckMessage $message): string => $message->message, $errors));
+    }
+
+    public function testMalformedItemShapeIsRetainedAsAnItemError(): void
+    {
+        [$config, $messages] = getConfig(<<<'YAML'
+files:
+  documents: 42
+YAML);
+
+        $this->assertSame([], array_values(array_filter(
+            $messages,
+            static fn (ConfigCheckMessage $message): bool => $message->type === ConfigCheckMessageType::Error
+        )));
+        $this->assertSame('documents', $config->filesItems[0]->configKey);
+        $this->assertSame(['config should be an array'], $config->filesItems[0]->configurationErrors);
     }
 
     public function testYamlParsingErrorsAreReportedAsConfigurationErrors(): void
