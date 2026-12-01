@@ -53,7 +53,7 @@ PHP
             'output' => '',
             'errorReporting' => E_ALL,
             'functionExists' => true,
-            'version' => 'BackupTool 1.0.0 (2026 Nov 29)',
+            'version' => Version,
         ], json_decode($stdout, true, 512, JSON_THROW_ON_ERROR));
     }
 }

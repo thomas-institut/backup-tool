@@ -51,8 +51,94 @@ final class processFilesItem extends TestCase
             $this->assertSame(0, $exitCode);
             $this->assertCount(2, $archiveContents);
             $this->assertContains(substr((string) realpath($sourceDirectory), 1) . "/file ' [glob]*.txt", $archiveContents);
+
+            $configPath = $testDirectory . '/backup.yml';
+            file_put_contents($configPath, yaml_emit([
+                'title' => 'Leading slash warning test',
+                'files' => [
+                    'source-files' => [
+                        'path' => $sourceDirectory,
+                        'backupsPath' => $backupDirectory,
+                        'daysToKeep' => -1,
+                        'compress' => true,
+                        'gzip' => '/usr/bin/gzip',
+                        'tar' => '/usr/bin/tar',
+                    ],
+                ],
+            ]));
+            [, $stderr, $exitCode] = $this->runCli([$configPath]);
+
+            $this->assertSame(0, $exitCode, $stderr);
+            $this->assertStringNotContainsString('Removing leading', $stderr);
         } finally {
             chdir($originalDirectory);
+            $directoryIterator = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($testDirectory, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($directoryIterator as $fileInfo) {
+                if ($fileInfo->isDir()) {
+                    rmdir($fileInfo->getPathname());
+                } else {
+                    unlink($fileInfo->getPathname());
+                }
+            }
+            rmdir($testDirectory);
+        }
+    }
+
+    public function testDryRunUsesRelativeTarSourceForCompressedAndUncompressedBackups(): void
+    {
+        $testDirectory = sys_get_temp_dir() . '/backup-tool-files-relative-tar-' . bin2hex(random_bytes(5));
+        $sourceDirectory = $testDirectory . '/source';
+        $backupDirectory = $testDirectory . '/backups';
+        mkdir($sourceDirectory, 0777, true);
+        mkdir($backupDirectory);
+        file_put_contents($sourceDirectory . '/data.txt', 'data');
+
+        try {
+            foreach ([[$sourceDirectory, substr((string) realpath($sourceDirectory), 1)], ['/', '.']] as [$sourcePath, $tarPath]) {
+                foreach ([false, true] as $compress) {
+                    $config = new FilesItemConfig();
+                    $config->name = 'files';
+                    $config->backupsPath = $backupDirectory;
+                    $config->compress = $compress;
+                    $config->gzip = $compress ? '/usr/bin/gzip' : null;
+                    $config->tar = '/usr/bin/tar';
+                    $config->path = $sourcePath;
+
+                    $params = new RunParameters();
+                    $params->silent = true;
+                    $params->dryRun = true;
+
+                    ob_start();
+                    $result = processFilesItem($config, '2026-12-01-100200', $params);
+                    $output = ob_get_clean();
+
+                    $archivePath = realpath($backupDirectory) . '/files-2026-12-01-100200.tar.gz';
+                    if ($compress) {
+                        $expectedCommand = sprintf(
+                            'cd / && %s -cf - -- %s | %s -n -c >%s 2>/dev/null',
+                            escapeshellarg('/usr/bin/tar'),
+                            escapeshellarg($tarPath),
+                            escapeshellarg('/usr/bin/gzip'),
+                            escapeshellarg($archivePath)
+                        );
+                    } else {
+                        $expectedCommand = sprintf(
+                            'cd / && %s -cf %s -- %s 2>/dev/null',
+                            escapeshellarg('/usr/bin/tar'),
+                            escapeshellarg($archivePath),
+                            escapeshellarg($tarPath)
+                        );
+                    }
+
+                    $this->assertTrue($result);
+                    $this->assertIsString($output);
+                    $this->assertSame("[$expectedCommand]", $output);
+                }
+            }
+        } finally {
             $directoryIterator = new RecursiveIteratorIterator(
                 new RecursiveDirectoryIterator($testDirectory, FilesystemIterator::SKIP_DOTS),
                 RecursiveIteratorIterator::CHILD_FIRST

@@ -19,7 +19,7 @@
  */
 
 
-const Version = 'BackupTool 1.0.0 (2026 Nov 29)';
+const Version = 'BackupTool 1.0.0 (2026 Dec 01)';
 
 const DefaultMySqlDump = '/usr/bin/mysqldump';
 const DefaultTar = '/usr/bin/tar';
@@ -36,13 +36,13 @@ class RunParameters
     public string $configFile = '';
 }
 
-class BackupFileInfo
+readonly class BackupFileInfo
 {
     public function __construct(
-            public readonly string $path,
-            public readonly string $name,
-            public readonly int    $modifiedAt,
-            public readonly int    $size
+            public string $path,
+            public string $name,
+            public int    $modifiedAt,
+            public int    $size
     )
     {
     }
@@ -55,12 +55,12 @@ enum DeletionReason
     case FileCountExceeded;
 }
 
-class DeletionInfo
+readonly class DeletionInfo
 {
     public function __construct(
-            public readonly int|string     $index,
-            public readonly DeletionReason $reason,
-            public readonly ?int           $limit = null
+            public int|string     $index,
+            public DeletionReason $reason,
+            public ?int           $limit = null
     )
     {
     }
@@ -870,12 +870,16 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
         printError(!$params->silent, "Files item '$itemConfig->name' backup path '$itemConfig->backupsPath' does not exist or is not a directory");
         return false;
     }
+    $tarPath = ltrim($realPath, '/');
+    if ($tarPath === '') {
+        $tarPath = '.';
+    }
     $archivePath = $backupPath . '/' . $itemConfig->name . '-' . $date . '.tar.gz';
     if ($itemConfig->compress) {
         $cmd = sprintf(
                 'cd / && %s -cf - -- %s | %s -n -c >%s',
                 escapeshellarg($itemConfig->tar),
-                escapeshellarg($realPath),
+                escapeshellarg($tarPath),
                 escapeshellarg($itemConfig->gzip),
                 escapeshellarg($archivePath)
         );
@@ -884,7 +888,7 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
                 'cd / && %s -cf %s -- %s',
                 escapeshellarg($itemConfig->tar),
                 escapeshellarg($archivePath),
-                escapeshellarg($realPath)
+                escapeshellarg($tarPath)
         );
     }
     if (!runCommand($cmd, $params->silent, $params->dryRun)) {
@@ -993,11 +997,11 @@ function getBackupFileHash(BackupFileInfo $file, string $hashCachePath, bool $wr
     }
 
     if (is_link($file->path) || !is_file($file->path)) {
-        throw new RuntimeException("Backup file '{$file->path}' is not a regular file");
+        throw new RuntimeException("Backup file '$file->path' is not a regular file");
     }
     $hash = @hash_file('sha256', $file->path);
     if ($hash === false) {
-        throw new RuntimeException("Could not calculate hash for backup file '{$file->path}'");
+        throw new RuntimeException("Could not calculate hash for backup file '$file->path'");
     }
 
     if ($writeCache) {
@@ -1089,12 +1093,7 @@ function getBackupDeletionIndices(
         }
     }
 
-    $retainedFiles = [];
-    foreach ($remainingFiles as $index => $file) {
-        if (!isset($deletedIndices[$index])) {
-            $retainedFiles[$index] = $file;
-        }
-    }
+    $retainedFiles = array_filter($remainingFiles, fn($index): bool => !isset($deletedIndices[$index]), ARRAY_FILTER_USE_KEY);
     if ($numberOfFilesToKeep !== -1 && count($retainedFiles) > $numberOfFilesToKeep) {
         uasort($retainedFiles, static function (BackupFileInfo $left, BackupFileInfo $right): int {
             $modifiedAtOrder = $right->modifiedAt <=> $left->modifiedAt;
@@ -1117,7 +1116,7 @@ function deleteBackupFiles(array $files, array $deletionInfos, RunParameters $pa
 {
     foreach ($deletionInfos as $deletionInfo) {
         if (!array_key_exists($deletionInfo->index, $files)) {
-            printError(true, "Invalid backup file index '{$deletionInfo->index}'");
+            printError(true, "Invalid backup file index '$deletionInfo->index'");
             return false;
         }
     }
@@ -1158,16 +1157,16 @@ function deleteBackupFiles(array $files, array $deletionInfos, RunParameters $pa
         }
 
         if (is_link($file->path) || !is_file($file->path) || !@unlink($file->path)) {
-            printError(true, "Could not delete backup file '{$file->path}'");
+            printError(true, "Could not delete backup file '$file->path'");
             return false;
         }
         if (!$params->silent) {
             $reasonText = match ($deletionInfo->reason) {
                 DeletionReason::AgeExpired => 'more than ' . $deletionInfo->limit . ' days old',
-                DeletionReason::Unchanged => 'no changes since the next older backup',
+                DeletionReason::Unchanged => 'no changes',
                 DeletionReason::FileCountExceeded => 'file count exceeded the limit of ' . $deletionInfo->limit,
             };
-            printf("Deleted '%s': %s\n", $file->path, $reasonText);
+            printf("deleted '%s' (%s)... ", $file->name, $reasonText);
         }
     }
 
@@ -1190,7 +1189,7 @@ function cleanUpBackups(
 
     $cleaningStart = microtime(true);
     if (!$params->silent) {
-        print("  Cleaning up backups...");
+        print("  Cleaning up '$filePrefix' backups...");
     }
 
     try {
