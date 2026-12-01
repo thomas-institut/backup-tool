@@ -12,8 +12,7 @@
   ],
   "require": {
     "php": "^8.3",
-    "ext-yaml": "*",
-    "ext-posix": "*"
+    "ext-yaml": "*"
   },
   "require-dev": {
     "ext-zlib": "*",

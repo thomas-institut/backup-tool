@@ -193,7 +193,7 @@ $params = getRunParameters($argc, $argv);
 
 if ($params->printVersion) {
     print Version . "\n";
-    exit(1);
+    exit(0);
 }
 
 if ($params->configFile === '') {
@@ -1277,7 +1277,7 @@ function getUsage(string $scriptName, array $options = []): string
 function checkSystem(): string
 {
     if (!extension_loaded('yaml')) {
-        return 'Please install PHP\'s YAML extension (apt-get install php-yaml)';
+        return 'YAML extension is not loaded';
     }
     return '';
 }
