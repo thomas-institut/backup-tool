@@ -59,4 +59,93 @@ final class processFilesItem extends TestCase
             rmdir($testDirectory);
         }
     }
+
+    public function testSilentCliReportsFailedTarAndContinuesWithNextItem(): void
+    {
+        $testDirectory = sys_get_temp_dir() . '/backup-tool-files-failure-' . bin2hex(random_bytes(5));
+        $backupDirectory = $testDirectory . '/backups';
+        $failedSource = $testDirectory . '/failed-source';
+        $successfulSource = $testDirectory . '/successful-source';
+        $failingTar = $testDirectory . '/failing-tar';
+        mkdir($backupDirectory, 0777, true);
+        mkdir($failedSource);
+        mkdir($successfulSource);
+        file_put_contents($successfulSource . '/data.txt', 'data');
+        $oldBackup = $backupDirectory . '/failed-old.tar.gz';
+        file_put_contents($oldBackup, 'old backup');
+        touch($oldBackup, time() - 3 * 86400);
+        file_put_contents($failingTar, "#!/bin/sh\nprintf 'intentional-tar-failure\\n' >&2\nexit 9\n");
+        chmod($failingTar, 0755);
+        $configPath = $testDirectory . '/backup.yml';
+        file_put_contents($configPath, yaml_emit([
+            'title' => 'Failure handling test',
+            'files' => [
+                'failed' => [
+                    'path' => $failedSource,
+                    'backupsPath' => $backupDirectory,
+                    'daysToKeep' => 1,
+                    'compress' => false,
+                    'tar' => $failingTar,
+                ],
+                'later' => [
+                    'path' => $successfulSource,
+                    'backupsPath' => $backupDirectory,
+                    'daysToKeep' => -1,
+                    'tar' => '/usr/bin/tar',
+                ],
+            ],
+        ]));
+
+        try {
+            [$stdout, $stderr, $exitCode] = $this->runCli(['--silent', $configPath]);
+
+            $this->assertSame(1, $exitCode, $stderr);
+            $this->assertStringContainsString('intentional-tar-failure', $stderr);
+            $this->assertStringContainsString('ERROR: Command failed with exit code 9', $stderr);
+            $this->assertSame('', $stdout);
+            $this->assertFileExists($oldBackup);
+            $this->assertCount(1, glob($backupDirectory . '/later-*.tar.gz') ?: []);
+        } finally {
+            $directoryIterator = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($testDirectory, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($directoryIterator as $fileInfo) {
+                if ($fileInfo->isDir()) {
+                    rmdir($fileInfo->getPathname());
+                } else {
+                    unlink($fileInfo->getPathname());
+                }
+            }
+            rmdir($testDirectory);
+        }
+    }
+
+    /** @param list<string> $arguments
+     *  @return array{0:string, 1:string, 2:int}
+     */
+    private function runCli(array $arguments): array
+    {
+        $process = proc_open(
+            array_merge([PHP_BINARY, __DIR__ . '/../backup-tool'], $arguments),
+            [
+                0 => ['pipe', 'r'],
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ],
+            $pipes
+        );
+        $this->assertIsResource($process);
+
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exitCode = proc_close($process);
+
+        $this->assertIsString($stdout);
+        $this->assertIsString($stderr);
+        return [$stdout, $stderr, $exitCode];
+    }
 }

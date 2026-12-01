@@ -6,7 +6,7 @@
 
 - PHP 8.3 or later with the YAML (`ext-yaml`) and POSIX (`ext-posix`) extensions.
 - Root privileges: the tool will not run as a non-root user.
-- The system utilities `mysqldump`, `tar`, `gzip`, and `find`. Their default paths are `/usr/bin/mysqldump`, `/usr/bin/tar`, `/usr/bin/gzip`, and `/usr/bin/find`; `mysqldump`, `tar`, and `gzip` can be overridden in the configuration. Docker is needed when a database entry specifies a container.
+- Bash at `/bin/bash`, and the system utilities `mysqldump`, `tar`, `gzip`, and `find`. Their default paths are `/usr/bin/mysqldump`, `/usr/bin/tar`, `/usr/bin/gzip`, and `/usr/bin/find`; `mysqldump`, `tar`, and `gzip` can be overridden in the configuration. Docker is needed when a database entry specifies a container.
 - An existing directory for each configured backup destination. The tool does not create these directories.
 
 ## Usage
@@ -20,7 +20,7 @@ sudo ./backup-tool /etc/backup-tool.yml
 Available options:
 
 - `--dry-run` prints the commands that would be run without executing them. Configuration is still loaded and checked.
-- `--silent` suppresses progress output and redirects command stderr to `/dev/null`.
+- `--silent` suppresses progress output and successful command stderr. Errors are always reported on stderr.
 - `--version` prints the version and exits.
 
 For example, preview a backup run with:
@@ -82,4 +82,4 @@ Settings are interpreted as follows:
 | `files` | Mapping of item keys to either a source path string or a settings mapping. A mapping can set `name`, `path`, `backupsPath`, `daysToKeep`, `compress`, `gzip`, and `tar`. The item key is the default `name`; `path` must be set for mapping-form items. Existing source paths are resolved from the process working directory and archived; missing paths are skipped. Relative backup destinations are resolved before the archive command changes directory. |
 | `gzip` | Defaults to `/usr/bin/gzip`; used when compression is enabled. It can be set in shared defaults or overridden for an item. |
 
-Names used to create backup files must be non-empty and cannot contain whitespace, `/`, NUL, `.` or `..`; other valid Unix filename characters are allowed. `daysToKeep` must be `-1` or a non-negative integer. Paths, database values, and executable paths are shell-quoted, so spaces and shell-special characters in those values are supported; NUL is not allowed. The `tar`, `gzip`, and `mysqldump` settings must each be a path to a single executable, not a command line with extra arguments. A Docker `container` must be a valid container name or ID. Cleanup treats the item name as a literal filename prefix. External command failures are not reliably reflected in the tool's exit status.
+Names used to create backup files must be non-empty and cannot contain whitespace, `/`, NUL, `.` or `..`; other valid Unix filename characters are allowed. `daysToKeep` must be `-1` or a non-negative integer. Paths, database values, and executable paths are shell-quoted, so spaces and shell-special characters in those values are supported; NUL is not allowed. The `tar`, `gzip`, and `mysqldump` settings must each be a path to a single executable, not a command line with extra arguments. A Docker `container` must be a valid container name or ID. Cleanup treats the item name as a literal filename prefix. The tool reports command and item configuration failures even in silent mode, skips retention cleanup for an item whose backup command failed, continues processing other items, and exits with a nonzero status if any item fails.

@@ -21,7 +21,7 @@ final class cleanUpBackups extends TestCase
             $params = new RunParameters();
             $params->silent = true;
 
-            cleanUpBackups($backupDirectory, 'backup[1]', 1, $params);
+            $this->assertTrue(cleanUpBackups($backupDirectory, 'backup[1]', 1, $params));
 
             $this->assertFileDoesNotExist($literalMatch);
             $this->assertFileExists($globOnlyMatch);
@@ -34,5 +34,13 @@ final class cleanUpBackups extends TestCase
             }
             rmdir($backupDirectory);
         }
+    }
+
+    public function testCommandFailureReturnsFalse(): void
+    {
+        $params = new RunParameters();
+        $params->silent = true;
+
+        $this->assertFalse(cleanUpBackups('/path/that/does/not/exist', 'backup', 1, $params));
     }
 }

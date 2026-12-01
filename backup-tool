@@ -200,16 +200,23 @@ if ($verbose) {
 }
 
 foreach ($config->mySqlItems as $mysqlItem) {
-    processMysqlItem($mysqlItem, $date, $params);
+    if (!processMysqlItem($mysqlItem, $date, $params)) {
+        $thereAreErrors = true;
+    }
 }
 
 foreach ($config->filesItems as $filesItem) {
-    processFilesItem($filesItem, $date, $params);
+    if (!processFilesItem($filesItem, $date, $params)) {
+        $thereAreErrors = true;
+    }
 }
 
 if ($verbose) {
     print("END: " . date("Y-m-d H:i:s") . "\n");
     printf("DURATION: %s\n", getNiceDurationString(microtime(true) - $start));
+}
+if ($thereAreErrors) {
+    exit(1);
 }
 
 // === End of MAIN ===
@@ -225,6 +232,12 @@ function getConfig(string $configFileContents): array
     [$userConfig, $yamlParsingProblems] = getUserConfig($configFileContents);
     if ($yamlParsingProblems !== []) {
         $config->title = 'Bad Config';
+        foreach ($yamlParsingProblems as $yamlParsingProblem) {
+            $configCheckMessages[] = new ConfigCheckMessage(
+                ConfigCheckMessageType::Error,
+                'YAML parsing error: ' . $yamlParsingProblem
+            );
+        }
         return [$config, $configCheckMessages];
     }
 
@@ -596,53 +609,45 @@ function getFilesItemConfigFromArray(array $itemConfig): array
 }
 
 
-function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParameters $params): void
+function printError(bool $verbose, string $message): void
+{
+    if ($verbose) {
+        print("\n");
+    }
+    fwrite(STDERR, "ERROR: $message\n");
+}
+
+
+function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParameters $params): bool
 {
     $backupStart = microtime(true);
     if (!$params->silent) {
         print("  Backing up MySQL database '$itemConfig->name'...");
     }
     if ($itemConfig->dbName === null) {
-        if (!$params->silent) {
-            print("no dbName given, skipping\n");
-        }
-        return;
+        printError(!$params->silent, "MySQL item '$itemConfig->name' has no dbName configured");
+        return false;
     }
     if ($itemConfig->dbUser === null) {
-        if (!$params->silent) {
-            print("no dbUser given, skipping\n");
-        }
-        return;
-    }
-    if ($itemConfig->dbPassword === null) {
-        if (!$params->silent) {
-            print("no dbPassword given, skipping\n");
-        }
+        printError(!$params->silent, "MySQL item '$itemConfig->name' has no dbUser configured");
+        return false;
     }
     if ($itemConfig->backupsPath === null) {
-        if (!$params->silent) {
-            print("no backupsPath given, skipping\n");
-        }
-        return;
+        printError(!$params->silent, "MySQL item '$itemConfig->name' has no backupsPath configured");
+        return false;
     }
     if ($itemConfig->mysqldump === null) {
-        if (!$params->silent) {
-            print("no mysqldump given, skipping\n");
-        }
-        return;
+        printError(!$params->silent, "MySQL item '$itemConfig->name' has no mysqldump configured");
+        return false;
     }
     if ($itemConfig->name === null) {
-        if (!$params->silent) {
-            print("no name given, skipping\n");
-        }
-        return;
+        printError(!$params->silent, 'MySQL item has no name configured');
+        return false;
     }
 
     if ($itemConfig->compress === true && $itemConfig->gzip === null) {
-        if (!$params->silent) {
-            print("no gzip given, skipping\n");
-        }
-        return;
+        printError(!$params->silent, "MySQL item '$itemConfig->name' has no gzip configured");
+        return false;
     }
     $cmd = sprintf(
         '%s -u %s -- %s',
@@ -670,58 +675,54 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
     } else {
         $cmd = sprintf('MYSQL_PWD=%s %s', escapeshellarg($itemConfig->dbPassword ?? ''), $cmd);
     }
-    runCommand($cmd, $params->silent, $params->dryRun);
+    if (!runCommand($cmd, $params->silent, $params->dryRun)) {
+        if (!$params->silent) {
+            print("\n");
+        }
+        return false;
+    }
     if (!$params->silent) {
         printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
     if ($itemConfig->daysToKeep !== -1) {
-        cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params);
+        if (!cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params)) {
+            return false;
+        }
     }
+    return true;
 }
 
-function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParameters $params): void
+function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParameters $params): bool
 {
     $backupStart = microtime(true);
     if (!$params->silent) {
         print("  Backing up '$itemConfig->name' files...");
     }
     if ($itemConfig->path === null) {
-        if (!$params->silent) {
-            print("no path given, skipping\n");
-        }
-        return;
+        printError(!$params->silent, "Files item '$itemConfig->name' has no path configured");
+        return false;
     }
     if ($itemConfig->backupsPath === null) {
-        if (!$params->silent) {
-            print("no backupsPath given, skipping\n");
-        }
-        return;
+        printError(!$params->silent, "Files item '$itemConfig->name' has no backupsPath configured");
+        return false;
     }
     if ($itemConfig->tar === null) {
-        if (!$params->silent) {
-            print("no tar given, skipping\n");
-        }
-        return;
+        printError(!$params->silent, "Files item '$itemConfig->name' has no tar configured");
+        return false;
     }
     if ($itemConfig->name === null) {
-        if (!$params->silent) {
-            print("no name given, skipping\n");
-        }
-        return;
+        printError(!$params->silent, 'Files item has no name configured');
+        return false;
     }
     $realPath = realpath($itemConfig->path);
     if ($realPath === false) {
-        if (!$params->silent) {
-            print("path '$itemConfig->path' does not exist, skipping\n");
-        }
-        return;
+        printError(!$params->silent, "Files item '$itemConfig->name' source path '$itemConfig->path' does not exist");
+        return false;
     }
     $backupPath = realpath($itemConfig->backupsPath);
     if ($backupPath === false || !is_dir($backupPath)) {
-        if (!$params->silent) {
-            print("backup path '$itemConfig->backupsPath' does not exist, skipping\n");
-        }
-        return;
+        printError(!$params->silent, "Files item '$itemConfig->name' backup path '$itemConfig->backupsPath' does not exist or is not a directory");
+        return false;
     }
     $flags = $itemConfig->compress ? '-zcf' : '-cf';
     $archivePath = $backupPath . '/' . $itemConfig->name . '-' . $date . '.tar.gz';
@@ -732,17 +733,25 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
         escapeshellarg($archivePath),
         escapeshellarg($realPath)
     );
-    runCommand($cmd, $params->silent, $params->dryRun);
+    if (!runCommand($cmd, $params->silent, $params->dryRun)) {
+        if (!$params->silent) {
+            print("\n");
+        }
+        return false;
+    }
     if (!$params->silent) {
         printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
     if ($itemConfig->daysToKeep !== -1) {
-        cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params);
+        if (!cleanUpBackups($itemConfig->backupsPath, $itemConfig->name, $itemConfig->daysToKeep, $params)) {
+            return false;
+        }
     }
 
+    return true;
 }
 
-function cleanUpBackups(string $backupDirectory, string $filePrefix, int $daysToKeep, RunParameters $params): void
+function cleanUpBackups(string $backupDirectory, string $filePrefix, int $daysToKeep, RunParameters $params): bool
 {
     $find = DefaultFind;
     $cleaningStart = microtime(true);
@@ -759,10 +768,16 @@ function cleanUpBackups(string $backupDirectory, string $filePrefix, int $daysTo
         escapeshellarg($pattern),
         $daysToKeep
     );
-    runCommand($command, $params->silent, $params->dryRun);
+    if (!runCommand($command, $params->silent, $params->dryRun)) {
+        if (!$params->silent) {
+            print("\n");
+        }
+        return false;
+    }
     if (!$params->silent) {
         printf("done in %s\n", getNiceDurationString(microtime(true) - $cleaningStart));
     }
+    return true;
 }
 
 /**
@@ -800,14 +815,46 @@ function runCommand(string $command, bool $silent, bool $dryRun): bool
 {
     $postFix = $silent ? '2>/dev/null' : '';
 
-    $command = trim("$command $postFix");
-
     if ($dryRun) {
-        print "[$command]";
+        print "[" . trim("$command $postFix") . "]";
         return true;
     }
-    exec($command, $output, $exitCode);
-    return $exitCode === 0;
+    $process = proc_open(
+        ['/bin/bash', '-o', 'pipefail', '-c', $command],
+        [
+            0 => ['file', '/dev/null', 'r'],
+            1 => ['file', '/dev/null', 'w'],
+            2 => ['pipe', 'w'],
+        ],
+        $pipes
+    );
+    if (!is_resource($process)) {
+        fwrite(STDERR, "ERROR: Could not start command using /bin/bash\n");
+        return false;
+    }
+
+    $errorOutput = stream_get_contents($pipes[2]);
+    fclose($pipes[2]);
+    $exitCode = proc_close($process);
+    if ($errorOutput === false) {
+        $errorOutput = '';
+    }
+
+    if ($exitCode !== 0) {
+        fwrite(STDERR, "ERROR: Command failed with exit code $exitCode\n");
+        if ($errorOutput !== '') {
+            fwrite(STDERR, $errorOutput);
+            if (!str_ends_with($errorOutput, "\n")) {
+                fwrite(STDERR, "\n");
+            }
+        }
+        return false;
+    }
+
+    if (!$silent && $errorOutput !== '') {
+        fwrite(STDERR, $errorOutput);
+    }
+    return true;
 }
 
 /**

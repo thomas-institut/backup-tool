@@ -72,4 +72,55 @@ final class processMysqlItem extends TestCase
         $this->assertIsString($output);
         $this->assertStringContainsString("[$expectedCommand]", $output);
     }
+
+    public function testFailedMysqlAndGzipCommandsStopBeforeRetentionCleanup(): void
+    {
+        $testDirectory = sys_get_temp_dir() . '/backup-tool-mysql-failure-' . bin2hex(random_bytes(5));
+        $backupDirectory = $testDirectory . '/backups';
+        mkdir($backupDirectory, 0777, true);
+        $oldBackup = $backupDirectory . '/database-old.sql.gz';
+        file_put_contents($oldBackup, 'old backup');
+        touch($oldBackup, time() - 3 * 86400);
+        $mysqldump = $testDirectory . '/mysqldump';
+        $gzip = $testDirectory . '/gzip';
+
+        try {
+            file_put_contents($mysqldump, "#!/bin/sh\nprintf 'dump failure\\n' >&2\nexit 9\n");
+            chmod($mysqldump, 0755);
+            file_put_contents($gzip, "#!/bin/sh\ncat >/dev/null\nprintf 'gzip failure\\n' >&2\nexit 11\n");
+            chmod($gzip, 0755);
+
+            $config = new MysqlItemConfig();
+            $config->name = 'database';
+            $config->backupsPath = $backupDirectory;
+            $config->daysToKeep = 1;
+            $config->compress = true;
+            $config->gzip = '/usr/bin/gzip';
+            $config->mysqldump = $mysqldump;
+            $config->dbName = 'application';
+            $config->dbUser = 'backup';
+
+            $params = new RunParameters();
+            $params->silent = true;
+
+            $this->assertFalse(processMysqlItem($config, '2026-12-01-100200', $params));
+            $this->assertFileExists($oldBackup);
+
+            file_put_contents($mysqldump, "#!/bin/sh\nprintf 'dump output\\n'\nexit 0\n");
+            chmod($mysqldump, 0755);
+            $config->mysqldump = $mysqldump;
+            $config->gzip = $gzip;
+
+            $this->assertFalse(processMysqlItem($config, '2026-12-01-100201', $params));
+            $this->assertFileExists($oldBackup);
+        } finally {
+            foreach (glob($backupDirectory . '/*') ?: [] as $file) {
+                unlink($file);
+            }
+            rmdir($backupDirectory);
+            unlink($mysqldump);
+            unlink($gzip);
+            rmdir($testDirectory);
+        }
+    }
 }

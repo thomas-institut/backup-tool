@@ -163,4 +163,15 @@ YAML);
             $errors
         ));
     }
+
+    public function testYamlParsingErrorsAreReportedAsConfigurationErrors(): void
+    {
+        [, $messages] = getConfig("mysql: [\n");
+
+        $this->assertNotEmpty($messages);
+        foreach ($messages as $message) {
+            $this->assertSame(ConfigCheckMessageType::Error, $message->type);
+            $this->assertStringStartsWith('YAML parsing error: ', $message->message);
+        }
+    }
 }
