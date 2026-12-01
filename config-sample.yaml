@@ -1,0 +1,64 @@
+# The backup job title
+title: Backups Test Config Number One
+
+# Configuration defaults
+# Can be overridden in specific backup item configuration.
+# If a default is specified, they can be omitted either in the defaults section or in the specific backup item
+# configuration.
+defaults:
+  # The local path where backups will be stored
+  backupsPath: /tmp
+  # If true, compresses backups with gzip; default is true
+  compress: true
+  # gzip executable; defaults to /usr/bin/gzip; only used if compress is true
+  gzip: /usr/bin/gzip
+  # Days of backups to keep, default is -1 (forever)
+  daysToKeep: -1
+
+  # MySQL backup defaults
+  mysql:
+    # Database user and password for mysqldump
+    dbUser: someUser
+    dbPassword: somePassword
+    # Container in which to run mysqldump; if not present or null, mysqldump will be run directly; default is null
+    container: null
+    # mysqldump executable, defaults to /usr/bin/mysqldump
+    mysqldump: /usr/bin/mysqldump
+
+  files:
+    # tar executable; defaults to /usr/bin/tar
+    tar: /usr/bin/tar
+
+# MySQL backup items, one per key
+mysql:
+  # Sample item that overrides all defaults
+  testDb1:
+    # The name of the backup file to generate, if not given the name is the item key (testDb1 in this case)
+    name: testDataBaseOne
+    # The database name to back up, if not given the database is the item's name (testDataBaseOne in this case)
+    dbName: testDataBase1
+    # No compression, the generated file will be testDataBaseOne-<date>.sql, no gzip compression applied
+    compress: false
+    # mysqldump will be run in this container
+    container: myContainer
+    # User and password
+    dbUser: otherUser
+    dbPassword: otherPassword
+    # custom backups path
+    backupsPath: /path/to/backups
+    # override daysToKeep
+    daysToKeep: 7
+
+  # Sample minimal item: name, dbName default to testDb2. Will be valid if the defaults specify
+  # backupsPath, dbUser and dbPassword
+  testDb2:
+
+# Files backup items, one per key
+files:
+  testFile1:
+    # The name of the backup file to generate, if not given the name is the item key (testFile1 in this case)
+    name: MyFiles
+    # path to back up
+    path: /home
+  # Minimal config: a key which sets the name of the backup file and a string designating the path to back up
+  testFile2: /home/fake/2

@@ -6,8 +6,8 @@
 
 - PHP 8.3 or later with the YAML (`ext-yaml`) and POSIX (`ext-posix`) extensions.
 - Root privileges: the tool will not run as a non-root user.
-- The system utilities `mysqldump`, `tar`, `gzip`, and `find`. Their default paths are `/usr/bin/mysqldump`, `/usr/bin/tar`, `/usr/bin/gzip`, and `/usr/bin/find`; they can be overridden in the configuration. Docker is needed when a database entry specifies a container.
-- Existing directories for both MySQL and file backups. The tool does not create these directories.
+- The system utilities `mysqldump`, `tar`, `gzip`, and `find`. Their default paths are `/usr/bin/mysqldump`, `/usr/bin/tar`, `/usr/bin/gzip`, and `/usr/bin/find`; `mysqldump`, `tar`, and `gzip` can be overridden in the configuration. Docker is needed when a database entry specifies a container.
+- An existing directory for each configured backup destination. The tool does not create these directories.
 
 ## Usage
 
@@ -29,49 +29,57 @@ For example, preview a backup run with:
 sudo ./backup-tool --dry-run /etc/backup-tool.yml
 ```
 
-Each archive name includes the run start time in `YYYY-MM-DD-HHMMSS` form. MySQL backups are written as `<database>-<timestamp>.sql.gz`; file backups are written as `<name>-<timestamp>.tar.gz`.
+Each backup name includes the run start time in `YYYY-MM-DD-HHMMSS` form. MySQL backups are named `<name>-<timestamp>.sql.gz` when compressed and `<name>-<timestamp>.sql` otherwise. File archives use the name `<name>-<timestamp>.tar.gz`.
 
-If `daysToKeep` is greater than zero, the tool recursively deletes matching `*.sql.gz` and `*.tar.gz` files in the respective backup directories once they are older than that many days. Use dedicated backup directories: cleanup is based on archive extension, not on the names listed in the configuration.
+When an item's `daysToKeep` is not `-1`, the tool recursively deletes files in that item's backup directory whose names begin with its `name` and that are older than the configured number of days. Cleanup matches by name prefix, not by archive extension.
 
 ## Configuration
 
-The configuration is a YAML mapping. Both backup directory settings are required, must already exist, and must be directories. The `mysql` and `files` sections are mappings whose keys become archive-name components.
+The configuration is a YAML mapping. `title` is optional. Use `defaults` for settings shared by backup items, with `defaults.mysql` and `defaults.files` for database- and file-specific defaults. Each item can override inherited settings.
 
 ```yaml
 title: Nightly backups
-mysqlBackupDir: /var/backups/mysql
-filesBackupDir: /var/backups/files
-daysToKeep: 30
+
+defaults:
+  backupsPath: /var/backups
+  compress: true
+  gzip: /usr/bin/gzip
+  daysToKeep: 30
+  mysql:
+    dbUser: backup
+    dbPassword: change-me
+    container: null
+    mysqldump: /usr/bin/mysqldump
+  files:
+    tar: /usr/bin/tar
 
 mysql:
   appdb:
+    name: application-db
+    dbName: appdb
     container: mariadb
-    mysqldump: /usr/local/bin/mysqldump
-  reporting: 
+  reporting:
 
 files:
-  system-config: /etc
+  system-config:
+    name: system-config
+    path: /etc
+    daysToKeep: 7
   application: /srv/myapp
-
-# Optional command-path overrides; these are the defaults.
-mysqldump: /usr/bin/mysqldump
-tar: /usr/bin/tar
-gzip: /usr/bin/gzip
-find: /usr/bin/find
 ```
 
-This configuration generates files `appdb-<date>.sql.gz` and `reporting-<date>.sql.gz` under `/var/backups/mysql`, and files `system-config-<date>.tar.gz` and `application-<date>.tar.gz` under `/var/backups/files`. Files older than 30 days will be cleaned up.
+`backupsPath` must point to an existing directory. If an item has no `backupsPath` of its own or inherited from `defaults`, that item is skipped. In the example, both database items and both file items use `/var/backups`; `appdb` uses the archive name `application-db`, while `reporting` uses its item key as its archive name. The `files.application` string is shorthand for an item whose path is `/srv/myapp`.
 
-Configuration keys are interpreted as follows:
+Settings are interpreted as follows:
 
 | Key | Meaning |
 | --- | --- |
 | `title` | Heading printed at the start of a non-silent run. Defaults to `Backup Tool`. |
-| `mysqlBackupDir` | Existing destination directory for compressed MySQL dumps. Required even if `mysql` is empty. |
-| `filesBackupDir` | Existing destination directory for file archives. Required even if `files` is empty. |
-| `daysToKeep` | When greater than zero, cleanup removes matching archives older than this many days. Defaults to `-1`, which disables cleanup. |
-| `mysql` | Mapping of database name to optional per-database settings. Each entry can contain `container` and `mysqldump`; the latter overrides the global executable path. |
-| `files` | Mapping of archive name to a filesystem path. Existing paths are archived from the filesystem root; missing paths are skipped. Use absolute paths because relative paths may not be resolved as intended. |
-| `mysqldump`, `tar`, `gzip`, `find` | Optional global executable-path overrides. |
+| `defaults` | Shared defaults for `backupsPath`, `compress`, `gzip`, and `daysToKeep`. `backupsPath` has no built-in value; `compress` defaults to `true`, and `daysToKeep` defaults to `-1` (keep backups indefinitely). |
+| `defaults.mysql` | Defaults for MySQL items, including `dbUser`, `dbPassword`, `container`, and `mysqldump`; shared backup settings can also be overridden here. `mysqldump` defaults to `/usr/bin/mysqldump`. |
+| `defaults.files` | Defaults for file items, including `tar`; shared backup settings can also be overridden here. `tar` defaults to `/usr/bin/tar`. |
+| `mysql` | Mapping of item keys to database settings. An item can set `name`, `dbName`, `backupsPath`, `daysToKeep`, `compress`, `gzip`, `dbUser`, `dbPassword`, `container`, and `mysqldump`. The item key is the default `name`, and `dbName` defaults to `name`. |
+| `files` | Mapping of item keys to either a source path string or a settings mapping. A mapping can set `name`, `path`, `backupsPath`, `daysToKeep`, `compress`, `gzip`, and `tar`. The item key is the default `name`; `path` must be set for mapping-form items. Existing source paths are archived from the filesystem root; missing paths are skipped. Use absolute paths because relative paths may not be resolved as intended. |
+| `gzip` | Defaults to `/usr/bin/gzip`; used when compression is enabled. It can be set in shared defaults or overridden for an item. |
 
-The `mysqlDumpOptions` setting (and the per-database `mySqlDumpOptions` setting) is currently read but not included in the generated dump command, so it has no effect. Configuration values are interpolated into shell commands without escaping; use trusted values and avoid shell-special characters. Also, external command failures are not reliably reflected in the tool's exit status.
+For each item, a `daysToKeep` value other than `-1` removes old backups in its destination whose names begin with that item's `name`. Configuration values are interpolated into shell commands without escaping; use trusted values and avoid shell-special characters. External command failures are not reliably reflected in the tool's exit status.
