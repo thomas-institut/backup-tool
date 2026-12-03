@@ -28,6 +28,48 @@ final class getItemConfigValuesFromArray extends TestCase
         $this->assertSame([], $messages);
     }
 
+    public function testExplicitNullSettingsAreReturnedForOverrides(): void
+    {
+        [$values, $messages] = getItemConfigValuesFromArray([
+            'backupsPath' => null,
+            'compress' => null,
+            'gzip' => null,
+            'mysqldump' => null,
+            'container' => null,
+            'dbUser' => null,
+            'dbPassword' => null,
+        ], 'mysql');
+
+        $this->assertSame([
+            'backupsPath' => null,
+            'compress' => null,
+            'gzip' => null,
+            'mysqldump' => null,
+            'container' => null,
+            'dbUser' => null,
+            'dbPassword' => null,
+        ], $values);
+        $this->assertSame([], $messages);
+
+        [$values, $messages] = getItemConfigValuesFromArray([
+            'backupsPath' => null,
+            'compress' => null,
+            'gzip' => null,
+            'tar' => null,
+        ], 'files');
+        $this->assertSame([
+            'backupsPath' => null,
+            'compress' => null,
+            'gzip' => null,
+            'tar' => null,
+        ], $values);
+        $this->assertSame([], $messages);
+
+        [$values, $messages] = getItemConfigValuesFromArray(['container' => ''], 'mysql');
+        $this->assertSame([], $values);
+        $this->assertSame([], $messages);
+    }
+
     public function testAbsentSettingsAndFilesSpecificSettingsAreHandled(): void
     {
         [$values, $messages] = getItemConfigValuesFromArray([], 'backup');

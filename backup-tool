@@ -705,7 +705,7 @@ function getItemConfigValuesFromArray(array $itemConfig, string $itemType = 'bac
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'backupsPath' should be a string");
     } else {
         $backupItemConfig->backupsPath = $backupsPath;
-        if ($backupsPath !== null) {
+        if ($backupsPath !== null || (array_key_exists('backupsPath', $itemConfig) && $itemConfig['backupsPath'] === null)) {
             $values['backupsPath'] = $backupsPath;
         }
     }
@@ -759,7 +759,7 @@ function getItemConfigValuesFromArray(array $itemConfig, string $itemType = 'bac
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'compress' should be a boolean");
     } else {
         $backupItemConfig->compress = $compress;
-        if (array_key_exists('compress', $itemConfig) && $compress !== null) {
+        if (array_key_exists('compress', $itemConfig)) {
             $values['compress'] = $compress;
         }
     }
@@ -769,7 +769,7 @@ function getItemConfigValuesFromArray(array $itemConfig, string $itemType = 'bac
         $configCheckMessages[] = new ConfigCheckMessage(ConfigCheckMessageType::Error, "'gzip' should be a string");
     } else {
         $backupItemConfig->gzip = $gzip;
-        if ($gzip !== null) {
+        if ($gzip !== null || (array_key_exists('gzip', $itemConfig) && $itemConfig['gzip'] === null)) {
             $values['gzip'] = $gzip;
         }
     }
@@ -789,7 +789,7 @@ function getItemConfigValuesFromArray(array $itemConfig, string $itemType = 'bac
             if ($value === '') {
                 $value = null;
             }
-            if ($value !== null) {
+            if ($value !== null || (array_key_exists($setting, $itemConfig) && $itemConfig[$setting] === null)) {
                 $values[$setting] = $value;
             }
         }
@@ -816,7 +816,7 @@ function getItemConfigValuesFromArray(array $itemConfig, string $itemType = 'bac
             if ($value === '') {
                 $value = null;
             }
-            if ($value !== null) {
+            if ($value !== null || (array_key_exists($setting, $itemConfig) && $itemConfig[$setting] === null)) {
                 $values[$setting] = $value;
             }
         }

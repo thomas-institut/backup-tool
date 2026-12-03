@@ -157,6 +157,74 @@ YAML);
         $this->assertSame('/srv/application', $overriddenFiles->path);
     }
 
+    public function testExplicitNullOverridesNullableDefaults(): void
+    {
+        [$config, $messages] = getConfig(<<<'YAML'
+title: Backups
+defaults:
+  backupsPath: /common-backups
+  compress: true
+  gzip: /common-gzip
+  mysql:
+    mysqldump: /mysql-dump
+    container: mysql-default-container
+    dbUser: mysql-user
+    dbPassword: mysql-password
+  files:
+    tar: /files-tar
+mysql:
+  inherited: {}
+  cleared:
+    backupsPath: null
+    compress: null
+    gzip: null
+    mysqldump: null
+    container: null
+    dbUser: null
+    dbPassword: null
+files:
+  inherited: /etc
+  cleared:
+    path: /etc
+    backupsPath: null
+    compress: null
+    gzip: null
+    tar: null
+YAML);
+
+        $this->assertSame([], $messages);
+        $this->assertCount(2, $config->mySqlItems);
+        $this->assertCount(2, $config->filesItems);
+        [$inherited, $cleared] = $config->mySqlItems;
+        $this->assertSame('/common-backups', $inherited->backupsPath);
+        $this->assertTrue($inherited->compress);
+        $this->assertSame('/common-gzip', $inherited->gzip);
+        $this->assertSame('/mysql-dump', $inherited->mysqldump);
+        $this->assertSame('mysql-default-container', $inherited->container);
+        $this->assertSame('mysql-user', $inherited->dbUser);
+        $this->assertSame('mysql-password', $inherited->dbPassword);
+
+        $this->assertSame('cleared', $cleared->name);
+        $this->assertSame('cleared', $cleared->dbName);
+        $this->assertNull($cleared->backupsPath);
+        $this->assertNull($cleared->compress);
+        $this->assertNull($cleared->gzip);
+        $this->assertNull($cleared->mysqldump);
+        $this->assertNull($cleared->container);
+        $this->assertNull($cleared->dbUser);
+        $this->assertNull($cleared->dbPassword);
+
+        [$inheritedFiles, $clearedFiles] = $config->filesItems;
+        $this->assertSame('/common-backups', $inheritedFiles->backupsPath);
+        $this->assertTrue($inheritedFiles->compress);
+        $this->assertSame('/common-gzip', $inheritedFiles->gzip);
+        $this->assertSame('/files-tar', $inheritedFiles->tar);
+        $this->assertNull($clearedFiles->backupsPath);
+        $this->assertNull($clearedFiles->compress);
+        $this->assertNull($clearedFiles->gzip);
+        $this->assertNull($clearedFiles->tar);
+    }
+
     public function testInvalidInferredNamesAreReported(): void
     {
         [$config, $messages] = getConfig(<<<'YAML'

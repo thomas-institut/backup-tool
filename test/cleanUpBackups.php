@@ -193,7 +193,7 @@ final class cleanUpBackups extends TestCase
             $this->assertFileExists($olderCacheFile);
             $this->assertFileDoesNotExist($newerCacheFile);
             $this->assertIsString($output);
-            $this->assertStringContainsString("Deleted 'backup-newer.sql': no changes since the next older backup", $output);
+            $this->assertStringContainsString("deleted 'backup-newer.sql' (no changes)", $output);
             $this->assertStringNotContainsString($backupDirectory, $output);
         } finally {
             foreach ([$olderPath, $newerPath] as $path) {
