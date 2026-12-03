@@ -19,7 +19,7 @@
  */
 
 
-const Version = 'BackupTool 1.0.0 (2026 Dec 01)';
+const Version = 'BackupTool 1.0.0 (2026 Dec 03)';
 
 const DefaultMySqlDump = '/usr/bin/mysqldump';
 const DefaultTar = '/usr/bin/tar';
