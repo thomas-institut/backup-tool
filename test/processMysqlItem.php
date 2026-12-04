@@ -78,7 +78,7 @@ final class processMysqlItem extends TestCase
         $testDirectory = sys_get_temp_dir() . '/backup-tool-mysql-failure-' . bin2hex(random_bytes(5));
         $backupDirectory = $testDirectory . '/backups';
         mkdir($backupDirectory, 0777, true);
-        $oldBackup = $backupDirectory . '/database-old.sql.gz';
+        $oldBackup = $backupDirectory . '/database-2026-12-01-100100.sql.gz';
         file_put_contents($oldBackup, 'old backup');
         touch($oldBackup, time() - 3 * 86400);
         $mysqldump = $testDirectory . '/mysqldump';
@@ -128,8 +128,8 @@ final class processMysqlItem extends TestCase
     {
         $testDirectory = sys_get_temp_dir() . '/backup-tool-mysql-count-' . bin2hex(random_bytes(5));
         $backupDirectory = $testDirectory . '/backups';
-        $oldBackup = $backupDirectory . '/database-old.sql';
-        $recentBackup = $backupDirectory . '/database-recent.sql';
+        $oldBackup = $backupDirectory . '/database-2026-12-01-100000.sql';
+        $recentBackup = $backupDirectory . '/database-2026-12-01-100100.sql';
         $mysqldump = $testDirectory . '/mysqldump';
         mkdir($backupDirectory, 0777, true);
         file_put_contents($oldBackup, 'old backup');

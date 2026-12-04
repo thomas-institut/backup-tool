@@ -1141,6 +1141,7 @@ function getBackupFiles(string $backupDirectory, string $filePrefix): array
     }
 
     $files = [];
+    $backupFilePattern = '/\A' . preg_quote($filePrefix, '/') . '-\d{4}-\d{2}-\d{2}-\d{6}\.(?:sql|tar)(?:\.gz)?\z/';
     $directoryIterator = new RecursiveDirectoryIterator(
             $backupDirectory,
             FilesystemIterator::SKIP_DOTS | FilesystemIterator::CURRENT_AS_FILEINFO
@@ -1150,7 +1151,7 @@ function getBackupFiles(string $backupDirectory, string $filePrefix): array
         if (
                 $file->isLink()
                 || !$file->isFile()
-                || !str_starts_with($file->getFilename(), $filePrefix)
+                || preg_match($backupFilePattern, $file->getFilename()) !== 1
                 || preg_match('/\A\.backup-tool\.hash\.[a-f0-9]{64}\z/i', $file->getFilename()) === 1
         ) {
             continue;

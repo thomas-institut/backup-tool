@@ -12,14 +12,18 @@ final class getBackupFiles extends TestCase
         $nestedDirectory = $backupDirectory . '/nested';
         mkdir($nestedDirectory, 0777, true);
 
-        $matchingPath = $backupDirectory . '/backup[1]-old.sql.gz';
-        $nestedMatchingPath = $nestedDirectory . '/backup[1]-nested.sql';
-        $nonMatchingPath = $backupDirectory . '/backup1-old.sql.gz';
-        $linkPath = $backupDirectory . '/backup[1]-link.sql';
+        $matchingPath = $backupDirectory . '/backup[1]-2024-01-02-030405.sql.gz';
+        $nestedMatchingPath = $nestedDirectory . '/backup[1]-2024-01-03-030405.tar';
+        $nonMatchingPath = $backupDirectory . '/backup1-2024-01-02-030405.sql.gz';
+        $overlappingPath = $backupDirectory . '/backup[1]suffix-2024-01-02-030405.sql';
+        $unsupportedPath = $backupDirectory . '/backup[1]-2024-01-02-030405.txt';
+        $linkPath = $backupDirectory . '/backup[1]-2024-01-04-030405.tar.gz';
         $linkDirectoryPath = $backupDirectory . '/backup[1]-linked-directory';
         file_put_contents($matchingPath, 'old backup');
         file_put_contents($nestedMatchingPath, 'nested backup');
         file_put_contents($nonMatchingPath, 'other backup');
+        file_put_contents($overlappingPath, 'overlapping name');
+        file_put_contents($unsupportedPath, 'not an archive');
         file_put_contents($backupDirectory . '/link-target.sql', 'target');
         mkdir($backupDirectory . '/directory-target');
         touch($matchingPath, 1_700_000_000);
@@ -31,7 +35,10 @@ final class getBackupFiles extends TestCase
             $names = array_map(static fn (BackupFileInfo $file): string => $file->name, $files);
             sort($names);
 
-            $this->assertSame(['backup[1]-nested.sql', 'backup[1]-old.sql.gz'], $names);
+            $this->assertSame([
+                    'backup[1]-2024-01-02-030405.sql.gz',
+                    'backup[1]-2024-01-03-030405.tar',
+            ], $names);
             $matchingFile = null;
             foreach ($files as $file) {
                 if ($file->path === $matchingPath) {
@@ -41,11 +48,11 @@ final class getBackupFiles extends TestCase
             }
             $this->assertInstanceOf(BackupFileInfo::class, $matchingFile);
             $this->assertSame($matchingPath, $matchingFile->path);
-            $this->assertSame('backup[1]-old.sql.gz', $matchingFile->name);
+            $this->assertSame('backup[1]-2024-01-02-030405.sql.gz', $matchingFile->name);
             $this->assertSame(1_700_000_000, $matchingFile->modifiedAt);
             $this->assertSame(strlen('old backup'), $matchingFile->size);
         } finally {
-            foreach ([$matchingPath, $nestedMatchingPath, $nonMatchingPath, $linkPath, $linkDirectoryPath, $backupDirectory . '/link-target.sql'] as $path) {
+            foreach ([$matchingPath, $nestedMatchingPath, $nonMatchingPath, $overlappingPath, $unsupportedPath, $linkPath, $linkDirectoryPath, $backupDirectory . '/link-target.sql'] as $path) {
                 if (is_file($path) || is_link($path)) {
                     unlink($path);
                 }
@@ -77,7 +84,7 @@ final class getBackupFiles extends TestCase
         mkdir($backupDirectory);
         $cacheName = '.backup-tool.hash.' . str_repeat('a', 64);
         $cachePath = $backupDirectory . '/' . $cacheName;
-        $otherPath = $backupDirectory . '/.backup-tool.hash.notes';
+        $otherPath = $backupDirectory . '/.backup-tool.hash.-2024-01-02-030405.sql';
         file_put_contents($cachePath, hash('sha256', 'cache'));
         file_put_contents($otherPath, 'backup');
 

@@ -12,12 +12,14 @@ final class cleanUpBackups extends TestCase
         mkdir($backupDirectory);
         $nestedDirectory = $backupDirectory . '/nested';
         mkdir($nestedDirectory);
-        $literalMatch = $backupDirectory . '/backup[1]-old.sql.gz';
-        $globOnlyMatch = $backupDirectory . '/backup1-old.sql.gz';
-        $nestedMatch = $nestedDirectory . '/backup[1]-nested.sql';
-        $recentMatch = $backupDirectory . '/backup[1]-recent.sql';
+        $literalMatch = $backupDirectory . '/backup[1]-2024-01-01-000000.sql.gz';
+        $globOnlyMatch = $backupDirectory . '/backup1-2024-01-01-000000.sql.gz';
+        $overlappingName = $backupDirectory . '/backup[1]suffix-2024-01-01-000000.tar';
+        $nestedMatch = $nestedDirectory . '/backup[1]-2024-01-02-000000.tar';
+        $recentMatch = $backupDirectory . '/backup[1]-2024-01-03-000000.sql';
         file_put_contents($literalMatch, 'old backup');
         file_put_contents($globOnlyMatch, 'other backup');
+        file_put_contents($overlappingName, 'overlapping backup');
         file_put_contents($nestedMatch, 'nested old backup');
         file_put_contents($recentMatch, 'recent backup');
         touch($literalMatch, time() - 3 * 86400);
@@ -33,14 +35,43 @@ final class cleanUpBackups extends TestCase
             $this->assertFileDoesNotExist($literalMatch);
             $this->assertFileDoesNotExist($nestedMatch);
             $this->assertFileExists($globOnlyMatch);
+            $this->assertFileExists($overlappingName);
             $this->assertFileExists($recentMatch);
         } finally {
-            foreach ([$literalMatch, $globOnlyMatch, $nestedMatch, $recentMatch] as $path) {
+            foreach ([$literalMatch, $globOnlyMatch, $overlappingName, $nestedMatch, $recentMatch] as $path) {
                 if (file_exists($path)) {
                     unlink($path);
                 }
             }
             rmdir($nestedDirectory);
+            rmdir($backupDirectory);
+        }
+    }
+
+    public function testCleanupDoesNotDeleteBackupsForItemsWithOverlappingNames(): void
+    {
+        $backupDirectory = sys_get_temp_dir() . '/backup-tool-overlapping-names-' . bin2hex(random_bytes(5));
+        mkdir($backupDirectory);
+        $abcPath = $backupDirectory . '/abc-2024-01-01-000000.sql.gz';
+        $abcdPath = $backupDirectory . '/abcd-2024-01-01-000000.sql.gz';
+        file_put_contents($abcPath, 'abc backup');
+        file_put_contents($abcdPath, 'abcd backup');
+        touch($abcPath, time() - 3 * 86400);
+        touch($abcdPath, time() - 3 * 86400);
+        $params = new RunParameters();
+        $params->silent = true;
+
+        try {
+            $this->assertTrue(cleanUpBackups($backupDirectory, 'abc', 1, $params));
+
+            $this->assertFileDoesNotExist($abcPath);
+            $this->assertFileExists($abcdPath);
+        } finally {
+            foreach ([$abcPath, $abcdPath] as $path) {
+                if (file_exists($path)) {
+                    unlink($path);
+                }
+            }
             rmdir($backupDirectory);
         }
     }
@@ -57,8 +88,8 @@ final class cleanUpBackups extends TestCase
     {
         $backupDirectory = sys_get_temp_dir() . '/backup-tool-dry-run-' . bin2hex(random_bytes(5));
         mkdir($backupDirectory);
-        $path = $backupDirectory . '/backup-old.sql';
-        $newerPath = $backupDirectory . '/backup-new.sql';
+        $path = $backupDirectory . '/backup-2024-01-01-000000.sql';
+        $newerPath = $backupDirectory . '/backup-2024-01-02-000000.sql';
         file_put_contents($path, 'old backup');
         file_put_contents($newerPath, 'new backup');
         touch($path, time() - 100);
@@ -117,9 +148,9 @@ final class cleanUpBackups extends TestCase
     {
         $backupDirectory = sys_get_temp_dir() . '/backup-tool-count-cleanup-' . bin2hex(random_bytes(5));
         mkdir($backupDirectory);
-        $oldPath = $backupDirectory . '/backup-old.sql';
-        $middlePath = $backupDirectory . '/backup-middle.sql';
-        $newPath = $backupDirectory . '/backup-new.sql';
+        $oldPath = $backupDirectory . '/backup-2024-01-01-000000.sql';
+        $middlePath = $backupDirectory . '/backup-2024-01-02-000000.sql';
+        $newPath = $backupDirectory . '/backup-2024-01-03-000000.sql';
         foreach ([$oldPath, $middlePath, $newPath] as $path) {
             file_put_contents($path, 'backup');
         }
@@ -148,7 +179,7 @@ final class cleanUpBackups extends TestCase
     {
         $backupDirectory = sys_get_temp_dir() . '/backup-tool-zero-retention-' . bin2hex(random_bytes(5));
         mkdir($backupDirectory);
-        $path = $backupDirectory . '/backup.sql';
+        $path = $backupDirectory . '/backup-2024-01-01-000000.sql';
         file_put_contents($path, 'backup');
         $params = new RunParameters();
         $params->silent = true;
@@ -166,8 +197,8 @@ final class cleanUpBackups extends TestCase
     {
         $backupDirectory = sys_get_temp_dir() . '/backup-tool-change-cleanup-' . bin2hex(random_bytes(5));
         mkdir($backupDirectory);
-        $olderPath = $backupDirectory . '/backup-older.sql';
-        $newerPath = $backupDirectory . '/backup-newer.sql';
+        $olderPath = $backupDirectory . '/backup-2024-01-01-000000.sql';
+        $newerPath = $backupDirectory . '/backup-2024-01-02-000000.sql';
         $hashCachePath = $backupDirectory . '/hashes';
         file_put_contents($olderPath, 'identical backup');
         file_put_contents($newerPath, 'identical backup');
@@ -193,7 +224,7 @@ final class cleanUpBackups extends TestCase
             $this->assertFileExists($olderCacheFile);
             $this->assertFileDoesNotExist($newerCacheFile);
             $this->assertIsString($output);
-            $this->assertStringContainsString("deleted 'backup-newer.sql' (no changes)", $output);
+            $this->assertStringContainsString("deleted 'backup-2024-01-02-000000.sql' (no changes)", $output);
             $this->assertStringNotContainsString($backupDirectory, $output);
         } finally {
             foreach ([$olderPath, $newerPath] as $path) {
@@ -215,8 +246,8 @@ final class cleanUpBackups extends TestCase
     {
         $backupDirectory = sys_get_temp_dir() . '/backup-tool-change-dry-run-' . bin2hex(random_bytes(5));
         mkdir($backupDirectory);
-        $olderPath = $backupDirectory . '/backup-older.sql';
-        $newerPath = $backupDirectory . '/backup-newer.sql';
+        $olderPath = $backupDirectory . '/backup-2024-01-01-000000.sql';
+        $newerPath = $backupDirectory . '/backup-2024-01-02-000000.sql';
         $hashCachePath = $backupDirectory . '/hashes';
         file_put_contents($olderPath, 'identical backup');
         file_put_contents($newerPath, 'identical backup');
@@ -247,9 +278,9 @@ final class cleanUpBackups extends TestCase
     {
         $backupDirectory = sys_get_temp_dir() . '/backup-tool-hash-error-' . bin2hex(random_bytes(5));
         mkdir($backupDirectory);
-        $ageExpiredPath = $backupDirectory . '/backup-expired.sql';
-        $newerPath = $backupDirectory . '/backup-newer.sql';
-        $olderPath = $backupDirectory . '/backup-older.sql';
+        $ageExpiredPath = $backupDirectory . '/backup-2024-01-01-000000.sql';
+        $newerPath = $backupDirectory . '/backup-2024-01-03-000000.sql';
+        $olderPath = $backupDirectory . '/backup-2024-01-02-000000.sql';
         $hashCachePath = $backupDirectory . '/not-a-directory';
         file_put_contents($ageExpiredPath, 'expired');
         file_put_contents($newerPath, 'same');
