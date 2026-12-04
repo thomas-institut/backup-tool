@@ -223,8 +223,8 @@ final class processFilesItem extends TestCase
         mkdir($sourceDirectory, 0777, true);
         mkdir($backupDirectory);
         file_put_contents($sourceDirectory . '/data.txt', 'data');
-        $oldBackup = $backupDirectory . '/files-old.tar.gz';
-        $recentBackup = $backupDirectory . '/files-recent.tar.gz';
+        $oldBackup = $backupDirectory . '/files-2026-12-01-100000.tar.gz';
+        $recentBackup = $backupDirectory . '/files-2026-12-01-100100.tar.gz';
         file_put_contents($oldBackup, 'old backup');
         file_put_contents($recentBackup, 'recent backup');
         touch($oldBackup, time() - 200);
@@ -362,7 +362,7 @@ final class processFilesItem extends TestCase
         mkdir($sourceDirectory, 0777, true);
         mkdir($backupDirectory);
         file_put_contents($sourceDirectory . '/data.txt', 'data');
-        $oldBackup = $backupDirectory . '/files-old.tar.gz';
+        $oldBackup = $backupDirectory . '/files-2026-12-01-100100.tar.gz';
         file_put_contents($oldBackup, 'old backup');
         touch($oldBackup, time() - 3 * 86400);
 
