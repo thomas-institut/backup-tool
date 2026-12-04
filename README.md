@@ -20,6 +20,7 @@ Pass the YAML configuration file as the positional argument:
 Available options:
 
 - `--dry-run` prints the backup commands without executing them. Configuration and preflight checks still run. **Treat MySQL dry-run output as sensitive:** the printed command includes the configured password, if set.
+- `--clean-only` applies the configured retention rules to existing backups without creating new ones. The same configuration and preflight checks run as for a normal backup. Combine with `--dry-run` to preview cleanup without deleting files.
 - `--silent` suppresses progress output and successful command stderr, but not configuration warnings or dry-run output. Errors are still reported on stderr.
 - `--version` prints the version and exits.
 

@@ -143,6 +143,93 @@ final class preflightConfig extends TestCase
         }
     }
 
+    public function testCliCleanOnlyCleansExpiredBackupsWithoutGeneratingNewOnes(): void
+    {
+        $directory = sys_get_temp_dir() . '/backup-tool-clean-only-' . bin2hex(random_bytes(5));
+        $backups = $directory . '/backups';
+        mkdir($backups, 0777, true);
+        $mysqlBackup = $backups . '/database-old.sql.gz';
+        $filesBackup = $backups . '/files-old.tar.gz';
+        file_put_contents($mysqlBackup, 'old database backup');
+        file_put_contents($filesBackup, 'old files backup');
+        touch($mysqlBackup, time() - 3 * 86400);
+        touch($filesBackup, time() - 3 * 86400);
+        $configFile = $directory . '/backup.yml';
+        file_put_contents($configFile, yaml_emit([
+            'title' => 'Clean-only test',
+            'mysql' => [
+                'database' => [
+                    'backupsPath' => $backups,
+                    'daysToKeep' => 1,
+                    'dbUser' => 'backup',
+                    'compress' => false,
+                    'mysqldump' => PHP_BINARY,
+                ],
+            ],
+            'files' => [
+                'files' => [
+                    'path' => $directory,
+                    'backupsPath' => $backups,
+                    'daysToKeep' => 1,
+                    'compress' => false,
+                    'tar' => PHP_BINARY,
+                ],
+            ],
+        ]));
+
+        try {
+            [$dryRunOutput, $dryRunExitCode] = $this->runCli(['--silent', '--clean-only', '--dry-run', $configFile]);
+
+            $this->assertSame(0, $dryRunExitCode, $dryRunOutput);
+            $this->assertStringContainsString($mysqlBackup, $dryRunOutput);
+            $this->assertStringContainsString($filesBackup, $dryRunOutput);
+            $this->assertStringNotContainsString('MYSQL_PWD=', $dryRunOutput);
+            $this->assertStringNotContainsString('cd / &&', $dryRunOutput);
+            $this->assertFileExists($mysqlBackup);
+            $this->assertFileExists($filesBackup);
+
+            [$output, $exitCode] = $this->runCli(['--silent', '--clean-only', $configFile]);
+
+            $this->assertSame(0, $exitCode, $output);
+            $this->assertFileDoesNotExist($mysqlBackup);
+            $this->assertFileDoesNotExist($filesBackup);
+            $this->assertSame(['.', '..'], scandir($backups));
+        } finally {
+            $this->removeDirectory($directory);
+        }
+    }
+
+    public function testCliCleanOnlyUsesTheSamePreflightAsNormalRuns(): void
+    {
+        $directory = sys_get_temp_dir() . '/backup-tool-clean-only-invalid-' . bin2hex(random_bytes(5));
+        mkdir($directory);
+        $configFile = $directory . '/backup.yml';
+        file_put_contents($configFile, yaml_emit([
+            'files' => [
+                'invalid' => [
+                    'path' => $directory . '/missing-source',
+                    'backupsPath' => $directory . '/missing-backups',
+                    'daysToKeep' => 1,
+                    'compress' => false,
+                    'tar' => $directory . '/missing-tar',
+                ],
+            ],
+        ]));
+
+        try {
+            $normalResult = $this->runCli(['--silent', $configFile]);
+            [$output, $exitCode] = $cleanOnlyResult = $this->runCli(['--silent', '--clean-only', $configFile]);
+
+            $this->assertSame($normalResult, $cleanOnlyResult);
+            $this->assertSame(1, $exitCode, $output);
+            $this->assertStringContainsString("SKIPPED: Files item 'invalid': backup path", $output);
+            $this->assertStringContainsString('source path', $output);
+            $this->assertStringContainsString('tar executable', $output);
+        } finally {
+            $this->removeDirectory($directory);
+        }
+    }
+
     public function testCliAbortsOnFatalConfigurationBeforeDryRunCommands(): void
     {
         $directory = sys_get_temp_dir() . '/backup-tool-preflight-fatal-' . bin2hex(random_bytes(5));

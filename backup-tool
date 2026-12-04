@@ -33,6 +33,7 @@ class RunParameters
 {
     public bool $silent = false;
     public bool $dryRun = false;
+    public bool $cleanOnly = false;
     public bool $printVersion = false;
     public string $configFile = '';
 }
@@ -211,6 +212,7 @@ if ($params->configFile === '') {
     print getUsage($argv[0], [
             'silent' => 'Silent mode (only errors reported)',
             'version' => 'Print version and exit',
+            'clean-only' => 'Clean up existing backups without creating new backups',
             'dry-run' => 'Dry run (just print commands that would be run without doing anything)',
     ]);
     exit(1);
@@ -961,6 +963,10 @@ function printError(bool $verbose, string $message): void
 
 function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParameters $params): bool
 {
+    if ($params->cleanOnly) {
+        return cleanUpItemBackups($itemConfig, $params);
+    }
+
     $backupStart = microtime(true);
     if (!$params->silent) {
         print("  Backing up MySQL database '$itemConfig->name'...");
@@ -1027,24 +1033,15 @@ function processMysqlItem(MysqlItemConfig $itemConfig, string $date, RunParamete
     if (!$params->silent) {
         printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
-    if ($itemConfig->daysToKeep !== -1 || $itemConfig->numberOfFilesToKeep !== -1 || $itemConfig->keepChangedFilesOnly) {
-        if (!cleanUpBackups(
-                $itemConfig->backupsPath,
-                $itemConfig->name,
-                $itemConfig->daysToKeep,
-                $params,
-                $itemConfig->numberOfFilesToKeep,
-                $itemConfig->keepChangedFilesOnly,
-                $itemConfig->hashCachePath
-        )) {
-            return false;
-        }
-    }
-    return true;
+    return cleanUpItemBackups($itemConfig, $params);
 }
 
 function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParameters $params): bool
 {
+    if ($params->cleanOnly) {
+        return cleanUpItemBackups($itemConfig, $params);
+    }
+
     $backupStart = microtime(true);
     if (!$params->silent) {
         print("  Backing up '$itemConfig->name' files...");
@@ -1110,21 +1107,32 @@ function processFilesItem(FilesItemConfig $itemConfig, string $date, RunParamete
     if (!$params->silent) {
         printf(" done in %s\n", getNiceDurationString(microtime(true) - $backupStart));
     }
-    if ($itemConfig->daysToKeep !== -1 || $itemConfig->numberOfFilesToKeep !== -1 || $itemConfig->keepChangedFilesOnly) {
-        if (!cleanUpBackups(
-                $itemConfig->backupsPath,
-                $itemConfig->name,
-                $itemConfig->daysToKeep,
-                $params,
-                $itemConfig->numberOfFilesToKeep,
-                $itemConfig->keepChangedFilesOnly,
-                $itemConfig->hashCachePath
-        )) {
-            return false;
-        }
+    return cleanUpItemBackups($itemConfig, $params);
+}
+
+function cleanUpItemBackups(BackupItemConfig $itemConfig, RunParameters $params): bool
+{
+    if ($itemConfig->daysToKeep === -1 && $itemConfig->numberOfFilesToKeep === -1 && !$itemConfig->keepChangedFilesOnly) {
+        return true;
+    }
+    if ($itemConfig->name === null) {
+        printError(!$params->silent, 'Backup item has no name configured');
+        return false;
+    }
+    if ($itemConfig->backupsPath === null) {
+        printError(!$params->silent, "Backup item '$itemConfig->name' has no backupsPath configured");
+        return false;
     }
 
-    return true;
+    return cleanUpBackups(
+            $itemConfig->backupsPath,
+            $itemConfig->name,
+            $itemConfig->daysToKeep,
+            $params,
+            $itemConfig->numberOfFilesToKeep,
+            $itemConfig->keepChangedFilesOnly,
+            $itemConfig->hashCachePath
+    );
 }
 
 /**
@@ -1578,6 +1586,10 @@ function getRunParameters(int $argc, array $argv): RunParameters
 
             case '--dry-run':
                 $params->dryRun = true;
+                break;
+
+            case '--clean-only':
+                $params->cleanOnly = true;
                 break;
 
             default:
